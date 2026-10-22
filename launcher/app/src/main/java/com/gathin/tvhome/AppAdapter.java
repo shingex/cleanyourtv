@@ -14,6 +14,7 @@ import android.graphics.Color;
 import android.graphics.Outline;
 import android.graphics.Rect;
 import android.graphics.drawable.Drawable;
+import android.graphics.drawable.GradientDrawable;
 import android.net.Uri;
 import android.provider.Settings;
 import android.util.DisplayMetrics;
@@ -301,6 +302,37 @@ public class AppAdapter extends RecyclerView.Adapter<RecyclerView.ViewHolder> {
         return ri.activityInfo.loadBanner(pm);
     }
 
+    /** Extracted brand marks from the installed app icons. */
+    private int brandLogoFor(String pkg) {
+        if ("com.tencent.qqmusictv".equals(pkg)) return R.drawable.logo_qq_music;
+        if ("cn.miguvideo.migutv".equals(pkg)) return R.drawable.logo_migu_video;
+        if ("tv.huan.aliyunpan".equals(pkg)) return R.drawable.logo_aliyun_drive;
+        return 0;
+    }
+
+    /** Brand-matched card surfaces for the selected apps. */
+    private Drawable cardBackgroundFor(String pkg, View card) {
+        float density = ctx.getResources().getDisplayMetrics().density;
+        if ("com.tencent.qqmusictv".equals(pkg)) {
+            GradientDrawable background = new GradientDrawable();
+            background.setColor(Color.WHITE);
+            background.setCornerRadius(cornerRadius(card.getLayoutParams().width, density));
+            return background;
+        }
+        int[] colors;
+        if ("cn.miguvideo.migutv".equals(pkg)) {
+            colors = new int[]{0xFF092B65, 0xFF075DCC, 0xFF512BA9};
+        } else if ("tv.huan.aliyunpan".equals(pkg)) {
+            colors = new int[]{0xFF282E8E, 0xFF4D58C8, 0xFF7842B9};
+        } else {
+            return ctx.getDrawable(R.drawable.tile_bg);
+        }
+        GradientDrawable background = new GradientDrawable(GradientDrawable.Orientation.TL_BR, colors);
+        background.setCornerRadius(cornerRadius(card.getLayoutParams().width, density));
+        background.setStroke(Math.round(density), 0x26FFFFFF);
+        return background;
+    }
+
     @NonNull
     @Override
     public RecyclerView.ViewHolder onCreateViewHolder(@NonNull ViewGroup parent, int viewType) {
@@ -327,6 +359,13 @@ public class AppAdapter extends RecyclerView.Adapter<RecyclerView.ViewHolder> {
         cardLp.width = w;
         cardLp.height = h;
         card.setLayoutParams(cardLp);
+        // Keep icon and label together inside compact cards instead of clipping a fixed 48dp icon.
+        View icon = v.findViewById(R.id.icon);
+        ViewGroup.LayoutParams iconLp = icon.getLayoutParams();
+        int iconSize = Math.min(Math.round(48 * density), Math.round(h * 0.5f));
+        iconLp.width = iconSize;
+        iconLp.height = iconSize;
+        icon.setLayoutParams(iconLp);
         View name = v.findViewById(R.id.name);
         ViewGroup.MarginLayoutParams nameLp = (ViewGroup.MarginLayoutParams) name.getLayoutParams();
         nameLp.width = w;
@@ -359,17 +398,30 @@ public class AppAdapter extends RecyclerView.Adapter<RecyclerView.ViewHolder> {
         }
         h.card.setVisibility(View.VISIBLE);
         h.card.setFocusable(true);
+        int brandLogo = brandLogoFor(e.pkg);
+        boolean logoOnly = brandLogo != 0;
         h.name.setText(e.name);
-        h.name.setVisibility(dockRow && position < dockSize ? View.INVISIBLE : View.VISIBLE);   // the dock has no labels
+        h.name.setVisibility(logoOnly || (dockRow && position < dockSize) ? View.INVISIBLE : View.VISIBLE);
         boolean focused = h.card.isFocused();   // a rebind after reload() can hit the focused tile
         h.name.setAlpha(focused ? 1f : 0f);
         h.card.setScaleX(focused && animations ? focusScale() : 1f);
         h.card.setScaleY(focused && animations ? focusScale() : 1f);
         h.card.setTranslationY(focused && advancedEffects ? -4f * ctx.getResources().getDisplayMetrics().density : 0f);
         h.card.setTranslationZ(focused && advancedEffects ? 8f * ctx.getResources().getDisplayMetrics().density : 0f);
+        h.card.setBackground(cardBackgroundFor(e.pkg, h.card));
         h.banner.setScaleX(focused && advancedEffects ? 1.035f : 1f);
         h.banner.setScaleY(focused && advancedEffects ? 1.035f : 1f);
-        if (e.banner != null) {
+        float density = ctx.getResources().getDisplayMetrics().density;
+        int iconSize = Math.min(Math.round((logoOnly ? 88f : 48f) * density),
+                Math.round(h.card.getLayoutParams().height * (logoOnly ? 0.84f : 0.5f)));
+        ViewGroup.LayoutParams iconLp = h.icon.getLayoutParams();
+        if (iconLp.width != iconSize || iconLp.height != iconSize) {
+            iconLp.width = iconSize;
+            iconLp.height = iconSize;
+            h.icon.setLayoutParams(iconLp);
+        }
+        // Use extracted brand marks for the selected apps, and ignore square launcher icons mislabeled as TV banners.
+        if (brandLogo == 0 && e.banner != null && e.banner.getIntrinsicWidth() > e.banner.getIntrinsicHeight()) {
             h.banner.setImageDrawable(e.banner);
             h.banner.setVisibility(View.VISIBLE);
             h.icon.setVisibility(View.GONE);
@@ -377,10 +429,11 @@ public class AppAdapter extends RecyclerView.Adapter<RecyclerView.ViewHolder> {
         } else {
             h.banner.setImageDrawable(null);
             h.banner.setVisibility(View.GONE);
-            h.icon.setImageDrawable(e.icon);
+            h.icon.setImageDrawable(brandLogo == 0 ? e.icon : ctx.getDrawable(brandLogo));
             h.icon.setVisibility(View.VISIBLE);
             h.label.setText(e.label);
-            h.label.setVisibility(View.VISIBLE);
+            h.label.setTextColor("com.tencent.qqmusictv".equals(e.pkg) ? 0xFF202820 : Color.WHITE);
+            h.label.setVisibility(logoOnly ? View.GONE : View.VISIBLE);
         }
         h.card.setOnClickListener(v -> launch(e));
         h.card.setOnLongClickListener(v -> {

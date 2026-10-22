@@ -18,9 +18,8 @@ import java.util.Map;
  * The owner's own tile order, set with the reorder button and kept in the launcher's private files (order.txt).
  *
  * Saved tiles come first in this order; apps not in it (new installs) follow by the usual rule (dock_apps, cards,
- * alphabetical) and uninstalled ones simply drop out. The file also records the dock_apps it was made under: when
- * dock_apps changes (a rebuild or a pushed theme), the saved order is ignored, so the new dock takes effect until
- * the owner reorders again.
+ * alphabetical) and uninstalled ones simply drop out. The recorded dock_apps is retained for file compatibility;
+ * theme changes do not override the owner's saved arrangement.
  *
  * Format, UTF-8 text: {@code tvhome-order 1}, then {@code dock <comma-separated dock_apps>}, then one tile key
  * (component, flattened short) per line.
@@ -70,12 +69,12 @@ final class Order {
     }
 
     /**
-     * Rank of each saved key (0 = first) when the order still applies to these dock_apps, else an empty map.
+     * Rank of each saved key (0 = first), preserved across theme and dock changes.
      * Tiles without a rank sort after every ranked one.
      */
     static Map<String, Integer> ranks(Order order, List<String> dockApps) {
         Map<String, Integer> r = new HashMap<>();
-        if (order == null || !order.dock.equals(dockKey(dockApps))) return r;
+        if (order == null) return r;
         for (int i = 0; i < order.keys.size(); i++) r.put(order.keys.get(i), i);
         return r;
     }

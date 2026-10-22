@@ -14,3 +14,16 @@ backup/
 *.aab
 launcher/hs_err_pid*.log
 launcher/replay_pid*.log
+
+# Wallpaper media are local theme assets, not repository content.
+themes/**/*.jpg
+themes/**/*.jpeg
+themes/**/*.png
+themes/**/*.webp
+themes/**/*.avif
+themes/**/*.mp4
+themes/**/*.m4v
+themes/**/*.mkv
+themes/**/*.webm
+themes/**/*.3gp
+themes/**/*.mov

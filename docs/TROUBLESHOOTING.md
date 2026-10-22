@@ -85,6 +85,15 @@ Things that bit us or contributors, so they don't bite you. Commands use `tools/
   android.display`, and the main log shows `setupwraith/.RecoveryActivity` being started every
   200 ms or so. If you're already in the loop:
   `tools/tv.py 'pm enable --user 0 com.google.android.apps.tv.launcherx'`.
+- **HOME falls back to Xiaomi Settings even though the replacement starts**, verified on China-market
+  MiTV-ASTR0 / blueplanet, HyperOS OS2.0.5.0.RSTAATV (Android 11): this firmware filters third-party
+  HOME packages using a whitelist. Its `FallbackHome` priority is -1000, below CleanYourTV's 0;
+  raising HOME priority or keeping the process alive does not address the filter. The allowed,
+  unoccupied package `com.ts.launcher` was verified to resolve and start as HOME with Xiaomi Settings
+  still enabled. Do not disable `com.xiaomi.mitv.settings`: it also owns Wi-Fi and input controls,
+  and LM Ultimate 1.0.1 can disable that entire package when it sees its fallback HOME. Check this
+  device's own whitelist before selecting a package name; this is not a rule for all Xiaomi TVs.
+  See [the investigation and migration notes](xiaomi-home-whitelist.md).
 - **No on-screen keyboard** after switching launchers, seen on Xiaomi: the default input method
   pointed at a Baidu keyboard that isn't installed. Fix:
   `tools/tv.py 'ime set com.google.android.inputmethod.latin/com.android.inputmethod.latin.LatinIME'`

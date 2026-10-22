@@ -1,6 +1,6 @@
 # Themes
 
-A theme is a folder with a `config.json` and, optionally, a `wallpaper.jpg`. Pushing one changes the
+A theme is a folder with a `config.json` and optional local wallpaper media, `wallpaper.json`, and a `wallpapers/` playlist folder. Wallpaper images and videos are ignored by Git and are not included in this repository; download or copy them into the theme folder before pushing it. Pushing one changes the
 launcher's dock, layout and look on the TV without rebuilding the APK: the launcher reads
 `config.json` as an overlay over its built-in `config.xml` the next time it starts.
 Choices made in Launcher settings take priority until you choose Follow theme. Pushing a theme or
@@ -32,6 +32,7 @@ is ignored, and a file that doesn't parse is ignored as a whole, so a theme can 
 | `live_tv_package`, `live_tv_action` | string | The Live TV app and, if it has no leanback entry, the action to start it with |
 | `source_panel_service`, `source_panel_action` | string | The TV's own source panel, for sets with no TvInputManager |
 | `input_action` | string | Action sent with an HDMI/AV row's channel URI when nothing handles the standard `VIEW` (XGIMI: `com.xgimi.action.hdmiPlayer`) |
+| `input_source_broadcast_action`, `input_source_broadcast_package` | string | Opens a manufacturer's native input picker from the Inputs pill when the TV does not handle standard passthrough intents |
 | `columns` | 1 to 8 | Tiles per row; tiles shrink to fit from 5 up |
 | `rows_below_dock` | 0 to 3 | Grid rows left visible under the dock; tiles shrink if the dock, its title and that many rows would not fit the screen height |
 | `dock_title` | bool | The focused dock app's name in large type above the dock (`true`); `false` keeps only the glow |
@@ -49,7 +50,7 @@ is ignored, and a file that doesn't parse is ignored as a whole, so a theme can 
 | `show_stats` | bool | One line under the clock with CPU, free memory and free storage. Off unless set |
 | `background_color` | `#RRGGBB` | Colour behind everything; black by default |
 | `sky_intensity` | 0 to 100 | Time-of-day backdrop: a dark gradient that follows the clock, 0 hides it (default) |
-| `wallpaper` | bool | Show `wallpaper.jpg` from the theme folder (`true`), or ignore it (`false`) |
+| `wallpaper` | bool | Rotate local media from `wallpapers/` (`true`), or hide all wallpapers (`false`); root-level legacy files are used only when that folder has no supported media |
 | `festival` | string | Turns on a festive skin: the network pill becomes a diya whose flame follows the connection, Inputs a temple bell, Settings a marigold, and the first Home of the day gets a petal shower. `dussehra` and `diwali` have built-in greetings |
 | `festival_until` | `YYYY-MM-DD` | Last day the festive skin shows; it switches itself off after that. A malformed date turns it off |
 | `greeting` | string | Replaces the time-of-day greeting while the festive skin is on |
@@ -59,10 +60,11 @@ is ignored, and a file that doesn't parse is ignored as a whole, so a theme can 
 
 ## Wallpapers
 
-`wallpaper.jpg` is drawn full screen behind the launcher, centre-cropped. Keep it dark, 1920×1080 and
-under about 300 KB: the text, the hero name and the dock band are designed for black, and a 1 GB TV
-decodes the picture into memory on every Home start. Pictures larger than the screen are scaled down to
-it; a picture that is still over 4K (about 8.4 million pixels) after it is sampled down to the screen is not shown at all, and the plain colour stays.
+Put images and videos directly in `wallpapers/`. These media files are ignored by Git, so keep them locally and add them before deploying the theme. The launcher randomly selects a wallpaper at startup and on each scheduled switch, avoiding the previously selected file when multiple files exist. The previous selection is remembered across restarts. It centre-crops pictures and loops videos silently. Supported images are JPG, PNG and WebP; common Android video formats include MP4, M4V, MKV, WebM, 3GP and MOV. The root-level `wallpaper.mp4` and `wallpaper.jpg` are used only when the playlist folder has no supported media, so existing themes remain compatible. The theme tool uploads files from `wallpapers/` to `/sdcard/Android/data/com.gathin.tvhome/files/wallpapers/`; the media is not stored in the APK. Keep still images near 1920×1080 and reasonably compressed for TVs with limited memory. Pictures larger than the screen are sampled down; a picture that remains over 4K after sampling is skipped.
+
+Choose the rotation interval in Launcher settings under **Wallpaper rotation**. It defaults to 15 minutes and offers 1, 5, 10, 15, 30 or 60 minutes. Each change fades the current media out, replaces it, then fades the next item in; only one video decoder runs at a time.
+
+Optional per-item metadata files use the media filename plus `.json`, for example `river.mp4.json`, with `location_zh` and `location_en` fields. That shows the Chinese location and large English location on the matching wallpaper. The older root-level `wallpaper.json` remains supported for the legacy root files. `tools/wallpaper_video.py` accepts any source frame rate, checks for at least 1080p and 15 seconds, converts to silent H.264 1920×1080/60 fps, and adds the download plus its metadata to `wallpapers/`. The root-level `wallpaper.json` records the latest source so the daily task can avoid repeating it.
 
 ## Reduced motion
 

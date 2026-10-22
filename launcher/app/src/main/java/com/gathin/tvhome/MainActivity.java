@@ -10,6 +10,7 @@ import android.content.ComponentName;
 import android.content.Context;
 import android.content.Intent;
 import android.content.IntentFilter;
+import android.content.SharedPreferences;
 import android.content.pm.ApplicationInfo;
 import android.graphics.Bitmap;
 import android.graphics.Canvas;
@@ -18,9 +19,11 @@ import android.graphics.Paint;
 import android.graphics.RadialGradient;
 import android.graphics.Rect;
 import android.graphics.Shader;
+import android.graphics.SurfaceTexture;
 import android.graphics.drawable.BitmapDrawable;
 import android.graphics.drawable.ColorDrawable;
 import android.graphics.drawable.Drawable;
+import android.media.MediaPlayer;
 import android.media.tv.TvContract;
 import android.media.tv.TvInputInfo;
 import android.media.tv.TvInputManager;
@@ -39,14 +42,15 @@ import android.os.HandlerThread;
 import android.os.Looper;
 import android.os.SystemClock;
 import android.provider.Settings;
-import android.text.SpannableString;
-import android.text.Spanned;
-import android.text.TextPaint;
+import android.text.Layout;
 import android.text.TextUtils;
 import android.view.Gravity;
 import android.view.KeyEvent;
 import android.view.View;
+import android.view.ViewParent;
 import android.view.SoundEffectConstants;
+import android.view.Surface;
+import android.view.TextureView;
 import android.view.ViewGroup;
 import android.view.Window;
 import android.view.animation.AnimationUtils;
@@ -76,6 +80,7 @@ import java.util.HashSet;
 import java.util.List;
 import java.util.Locale;
 import java.util.Set;
+import java.util.concurrent.ThreadLocalRandom;
 
 /**
  * tvOS style home: black, a pinned dock row, an app grid, and one glass highlight that springs between tiles.
@@ -83,22 +88,87 @@ import java.util.Set;
 public class MainActivity extends Activity implements AppAdapter.TileListener {
 
     private static final int LAUNCHER_SETTINGS_REQUEST = 42;
-    /** Sent by QuickSettingsActivity: open Launcher settings from here so Home rebuilds when they close. */
+    private String pendingSettingsAction;
+    /** Settings entry shared by the remote service and the launcher. */
     static final String ACTION_LAUNCHER_SETTINGS = "com.gathin.tvhome.action.LAUNCHER_SETTINGS";
     /** Tiles per row and dock slots (res/values/config.xml, columns). Set in onCreate. */
     static int COLUMNS = 4;
     private boolean rtlAppGrid;
     private static final long MINUTE_MS = 60_000L;
+    private static final long IDLE_SHIFT_MS = 60_000L;
+    /** Clock and wallpaper place label share a top or bottom row while the rest of Home is hidden. */
+    private static final boolean[][] IDLE_CORNERS = {
+            {false, false, true, false},
+            {true, false, false, false},
+            {false, true, true, true},
+            {true, true, false, true}
+    };
     private static final long STATS_MS = 10_000L;
     private String liveTvPkg;
     private String liveTvAction;
     private String inputAction;
+    private String inputSourceBroadcastAction;
+    private String inputSourceBroadcastPackage;
     private String sourcePanelService;
     private String sourcePanelAction;
 
     private AppAdapter adapter;
     private RecyclerView grid;
     private FrameLayout root;
+    private TextureView wallpaperVideoView;
+    private File wallpaperVideoFile;
+    private WallpaperPlayback wallpaperPlayback;
+    private static HandlerThread wallpaperPlayerThread;
+    private static Handler wallpaperMediaHandler;
+    private Handler wallpaperPlayerHandler;
+    private boolean wallpaperPlayerStarting;
+    private volatile long wallpaperVideoGeneration;
+
+    private static final class WallpaperPlayback {
+        final MediaPlayer player;
+        final Surface surface;
+        private boolean released;
+
+        WallpaperPlayback(MediaPlayer player, Surface surface) {
+            this.player = player;
+            this.surface = surface;
+        }
+
+        void release() {
+            if (released) return;
+            released = true;
+            try {
+                player.release();
+            } catch (RuntimeException e) {
+                android.util.Log.w("TvHome", "Could not release wallpaper video", e);
+            } finally {
+                surface.release();
+            }
+        }
+    }
+
+    private static synchronized Handler wallpaperPlayerHandler() {
+        if (wallpaperMediaHandler == null) {
+            wallpaperPlayerThread = new HandlerThread("wallpaper-player");
+            wallpaperPlayerThread.start();
+            wallpaperMediaHandler = new Handler(wallpaperPlayerThread.getLooper());
+        }
+        return wallpaperMediaHandler;
+    }
+    private View wallpaperLayer;
+    private final List<Config.WallpaperItem> wallpaperItems = new ArrayList<>();
+    private static final String LAST_LOCAL_WALLPAPER_KEY = "last_local_wallpaper";
+    private UnsplashWallpapers unsplashWallpapers;
+    private Config.WallpaperItem unsplashWallpaper;
+    private boolean wallpaperFadeIn;
+    private View wallpaperLocationOverlay;
+    private TextView wallpaperLocationZh;
+    private TextView wallpaperLocationEn;
+    private TextView wallpaperCredit;
+    private int wallpaperLocationZhBaseGravity;
+    private int wallpaperLocationEnBaseGravity;
+    private View wallpaperHeaderShade;
+    private volatile boolean resumed;
     private GlassView glass;
     private View ambient;
     private TextView heroName;
@@ -126,6 +196,21 @@ public class MainActivity extends Activity implements AppAdapter.TileListener {
     // scroll moves the glass in lockstep with its tile instead of becoming a moving spring target.
     private float glassScrollShift;
     private boolean glassShown;
+    private boolean idleMode;
+    private int idlePositionIndex = -1;
+    private View[] idleClockViews;
+    private float[] idleClockBaseX;
+    private float[] idleClockBaseY;
+    private View[] idleFadeViews;
+    private float[] idleFadeAlphas;
+    private float wallpaperLocationBaseX;
+    private float wallpaperLocationBaseY;
+    private int wallpaperScrollOffset;
+    private Integer pendingDesktopScroll;
+    private Runnable updateDesktopLayout;
+    private final List<ViewGroup> idleClipGroups = new ArrayList<>();
+    private final List<Boolean> idleClipChildrenDefaults = new ArrayList<>();
+    private final List<Boolean> idleClipToPaddingDefaults = new ArrayList<>();
     // Static so they survive the activity being destroyed while another app is open (low-memory TVs,
     // or Developer options → "Don't keep activities"); they only reset when the process dies.
     private static int lastFocused = 0;
@@ -169,7 +254,7 @@ public class MainActivity extends Activity implements AppAdapter.TileListener {
     /** Tile order when reorder mode started, to save only when something moved. */
     private List<String> orderAtStart;
     private View btnReorder;
-    /** dock_apps as loaded (config.xml or a theme): a saved Order only applies while these are unchanged. */
+    /** dock_apps as loaded, retained in the order file for format compatibility. */
     private List<String> dockApps;
     /** fill_dock false: the dock can have empty slots, which reorder mode leaves out and restores afterwards. */
     private boolean fillDockLeavesSlots;
@@ -178,6 +263,7 @@ public class MainActivity extends Activity implements AppAdapter.TileListener {
     private RecyclerView.OnScrollListener pendingFocusScroll;
 
     private final Handler handler = new Handler(Looper.getMainLooper());
+    private final Runnable wallpaperSwitchTask = this::switchToNextWallpaper;
     /** Refreshes the network pill when the connection changes: at boot Wi-Fi often connects after Home is shown. */
     private final ConnectivityManager.NetworkCallback networkCallback = new ConnectivityManager.NetworkCallback() {
         @Override
@@ -214,6 +300,9 @@ public class MainActivity extends Activity implements AppAdapter.TileListener {
             handler.post(MainActivity.this::updateWifiLabel);
         }
     };
+    private final SharedPreferences.OnSharedPreferenceChangeListener layoutChoicesListener = (preferences, key) -> {
+        if ("columns".equals(key)) previewColumns();
+    };
     private final IntentFilter packageFilter = new IntentFilter();
     private final BroadcastReceiver packageReceiver = new BroadcastReceiver() {
         @Override
@@ -234,10 +323,39 @@ public class MainActivity extends Activity implements AppAdapter.TileListener {
             handler.postDelayed(this, MINUTE_MS);
         }
     };
+    private final Runnable idleTimeout = () -> {
+        if (!resumed || idleMode || root == null) return;
+        if (openPopup != null || cardPrompt != null || appLibrary != null || reordering) {
+            scheduleIdleTimeout();
+            return;
+        }
+        enterIdleMode();
+    };
+    private final Runnable idleShift = new Runnable() {
+        @Override
+        public void run() {
+            if (!resumed || !idleMode) return;
+            idlePositionIndex = (idlePositionIndex + 1) % IDLE_CORNERS.length;
+            boolean[] corners = IDLE_CORNERS[idlePositionIndex];
+            animateIdlePosition(corners[0], corners[1], corners[2], corners[3]);
+            handler.postDelayed(this, IDLE_SHIFT_MS);
+        }
+    };
 
     @Override
     protected void onCreate(Bundle savedInstanceState) {
         super.onCreate(savedInstanceState);
+        startForegroundService(new Intent(this, LauncherKeepAliveService.class));
+        if (savedInstanceState != null) {
+            pendingSettingsAction = savedInstanceState.getString(LauncherSettingsActivity.EXTRA_MENU_ACTION);
+        }
+        android.content.SharedPreferences desktop = getSharedPreferences("desktop_position", MODE_PRIVATE);
+        pendingDesktopScroll = desktop.getInt("scroll", 0);
+        if (lastFocusedKey == null) {
+            lastFocusedKey = desktop.getString("app", null);
+            lastFocused = desktop.getInt("slot", 0);
+        }
+        wallpaperPlayerHandler = wallpaperPlayerHandler();
         setContentView(R.layout.activity_main);
         density = getResources().getDisplayMetrics().density;
         // config.xml, overlaid by config.json from a pushed theme (see Config and tools/theme.sh).
@@ -254,12 +372,40 @@ public class MainActivity extends Activity implements AppAdapter.TileListener {
         liveTvPkg = cfg.liveTvPackage;
         liveTvAction = cfg.liveTvAction;
         inputAction = cfg.inputAction;
+        inputSourceBroadcastAction = cfg.inputSourceBroadcastAction;
+        inputSourceBroadcastPackage = cfg.inputSourceBroadcastPackage;
         sourcePanelService = cfg.sourcePanelService;
         sourcePanelAction = cfg.sourcePanelAction;
 
         root = findViewById(R.id.root);
         root.setBackgroundColor(cfg.backgroundColor);
-        if (cfg.wallpaper != null) showWallpaper(cfg.wallpaper);
+        wallpaperLocationOverlay = findViewById(R.id.wallpaperLocationOverlay);
+        wallpaperLocationZh = findViewById(R.id.wallpaperLocationZh);
+        wallpaperLocationEn = findViewById(R.id.wallpaperLocationEn);
+        wallpaperCredit = findViewById(R.id.wallpaperCredit);
+        wallpaperLocationZhBaseGravity = wallpaperLocationZh.getGravity();
+        wallpaperLocationEnBaseGravity = wallpaperLocationEn.getGravity();
+        wallpaperLocationBaseX = wallpaperLocationOverlay.getTranslationX();
+        wallpaperLocationBaseY = wallpaperLocationOverlay.getTranslationY();
+        idleClockViews = new View[]{
+                findViewById(R.id.clock),
+                findViewById(R.id.ampm)
+        };
+        idleClockBaseX = new float[idleClockViews.length];
+        idleClockBaseY = new float[idleClockViews.length];
+        for (int i = 0; i < idleClockViews.length; i++) {
+            idleClockBaseX[i] = idleClockViews[i].getTranslationX();
+            idleClockBaseY[i] = idleClockViews[i].getTranslationY();
+        }
+        wallpaperHeaderShade = findViewById(R.id.wallpaperHeaderShade);
+        if (UnsplashWallpapers.selected(this)) {
+            unsplashWallpapers = new UnsplashWallpapers(this, handler);
+            unsplashWallpaper = unsplashWallpapers.cachedNext(null);
+            if (unsplashWallpaper != null) showWallpaperItem(unsplashWallpaper, false);
+        } else wallpaperItems.addAll(cfg.wallpapers);
+        if (!wallpaperItems.isEmpty()) {
+            showLocalWallpaper(randomLocalWallpaperIndex(), false);
+        }
         sky = findViewById(R.id.sky);
         sky.setIntensity(cfg.skyIntensity);
         glass = findViewById(R.id.glass);
@@ -290,6 +436,10 @@ public class MainActivity extends Activity implements AppAdapter.TileListener {
         hiddenApps = new HashSet<>(cfg.hiddenApps);
 
         grid = findViewById(R.id.grid);
+        idleFadeViews = new View[]{findViewById(R.id.topButtons), grid, glass, ambient,
+                heroName, greeting, stats, findViewById(R.id.date), shamsiDate,
+                findViewById(R.id.timeDivider)};
+        idleFadeAlphas = new float[idleFadeViews.length];
         rtlAppGrid = getResources().getBoolean(R.bool.rtl_app_grid);
         // Mirror only the app grid; the header and other locales keep their own layouts.
         grid.setLayoutManager(new GridLayoutManager(this, COLUMNS) {
@@ -311,7 +461,7 @@ public class MainActivity extends Activity implements AppAdapter.TileListener {
             public boolean requestChildRectangleOnScreen(@NonNull RecyclerView parent, @NonNull View child,
                                                          @NonNull Rect rect, boolean immediate,
                                                          boolean focusedChildVisible) {
-                if (dockRow && getPosition(child) < COLUMNS) return false;
+                if (getPosition(child) < COLUMNS) return false;
                 int top = child.getTop() + rect.top;
                 int bottom = top + rect.height();
                 // A row already fully on screen stays put, even inside the bottom padding (the last row
@@ -361,39 +511,57 @@ public class MainActivity extends Activity implements AppAdapter.TileListener {
         adapter.setSavedOrder(Order.ranks(Order.load(Order.file(this)), dockApps));
         grid.setAdapter(adapter);
 
-        // tvOS layout: push the dock row towards the bottom of the screen, leaving room for
+        // Push the first row towards the bottom even without the dock band, leaving room for
         // rows_below_dock grid rows under it; the rest of the grid stays below until you press Down.
         int rowsBelowDock = cfg.rowsBelowDock;
-        grid.addOnLayoutChangeListener((v, l, t, r, b, ol, ot, or, ob) -> {
-            int h = b - t;
+        updateDesktopLayout = () -> {
+            int h = grid.getHeight();
             // Item height follows the tile size, which follows the columns and the rows that must fit (AppAdapter.tileWidthPx).
-            int inner = (r - l) - grid.getPaddingLeft() - grid.getPaddingRight();
+            int inner = grid.getWidth() - grid.getPaddingLeft() - grid.getPaddingRight();
             int tileW = AppAdapter.tileWidthPx(inner, h, COLUMNS, rowsBelowDock, cfg.dockTitle, cfg.dockRow, density);
-            int itemH = AppAdapter.itemHeightPx(AppAdapter.tileHeightPx(tileW), density);
-            int dockRow = itemH + (int) (AppAdapter.DOCK_EXTRA_DP * density);   // item height plus DockDecoration offsets
+            int itemH = AppAdapter.itemHeightPx(AppAdapter.tileHeightPx(tileW), cfg.dockRow, density);
+            int firstRowH = itemH + (cfg.dockRow ? (int) (AppAdapter.DOCK_EXTRA_DP * density) : 0);
             int gridRows = itemH * rowsBelowDock;
             // Keep the hero below the header when the library is enabled on a short screen,
             // even when the theme requests an extra visible row below the dock.
-            int shelfClearance = cfg.appLibrary ? heroName.getMeasuredHeight() + (int) (40 * density) : 0;
-            int want = Math.max(shelfClearance, h - dockRow - gridRows - (int) (AppAdapter.BOTTOM_ROOM_DP * density));
+            int shelfClearance = cfg.dockRow && cfg.appLibrary ? heroName.getMeasuredHeight() + (int) (40 * density) : 0;
+            int want = Math.max(shelfClearance, h - firstRowH - gridRows - (int) (AppAdapter.BOTTOM_ROOM_DP * density));
             // Where the rows cannot fit even at the smallest tile (3 rows with the title on), the title keeps its
             // room above the dock and the last rows run off the bottom instead of the title drawing over the clock.
             if (MainActivity.this.dockRow && cfg.dockTitle && rowsBelowDock > 0) want = Math.max(want, (int) (AppAdapter.TITLE_ROOM_DP * density));
-            // No dock to push down: the grid starts at the top, with room for the first row's zoom and glass.
-            if (!MainActivity.this.dockRow) want = (int) (AppAdapter.TOP_ROOM_DP * density);
+            // The plain grid keeps the background showcase space too, with room for focus zoom at minimum.
+            if (!MainActivity.this.dockRow) want = Math.max(want, (int) (AppAdapter.TOP_ROOM_DP * density));
+            // The caption takes its measured height above the apps, including wrapped text.
+            int captionRoom = wallpaperLocationOverlay.getVisibility() == View.VISIBLE
+                    ? wallpaperLocationOverlay.getMeasuredHeight() + Math.round(32 * density) : 0;
+            if (dockRow && cfg.dockTitle) captionRoom += heroName.getMeasuredHeight() + Math.round(40 * density);
+            want = Math.max(want, captionRoom);
             if (grid.getPaddingTop() != want) {
                 grid.setPadding(grid.getPaddingLeft(), want, grid.getPaddingRight(), grid.getPaddingBottom());
             }
-        });
+            updateWallpaperLocationPosition();
+        };
+        grid.addOnLayoutChangeListener((v, l, t, r, b, ol, ot, or, ob) -> updateDesktopLayout.run());
+        wallpaperLocationOverlay.addOnLayoutChangeListener((v, l, t, r, b, ol, ot, or, ob) -> updateDesktopLayout.run());
 
         // Keep the glass glued to its tile while the grid scrolls.
         grid.addOnScrollListener(new RecyclerView.OnScrollListener() {
             @Override
             public void onScrolled(@NonNull RecyclerView rv, int dx, int dy) {
+                wallpaperScrollOffset += dy;
+                updateWallpaperLocationPosition();
+                if (pendingDesktopScroll == null && rv.getScrollState() == RecyclerView.SCROLL_STATE_IDLE) {
+                    saveDesktopScroll();
+                }
                 if (!glassShown) return;
                 glassTargetY -= dy;
                 glassScrollShift -= dy;
                 glass.setTranslationY(glass.getTranslationY() - dy);
+            }
+
+            @Override
+            public void onScrollStateChanged(@NonNull RecyclerView rv, int state) {
+                if (state == RecyclerView.SCROLL_STATE_IDLE && pendingDesktopScroll == null) saveDesktopScroll();
             }
         });
 
@@ -430,12 +598,12 @@ public class MainActivity extends Activity implements AppAdapter.TileListener {
             open(systemIntent(Settings.ACTION_WIFI_SETTINGS));
             return true;
         });
-        btnSettings.setOnClickListener(v -> open(systemIntent(Settings.ACTION_SETTINGS)));
+        btnSettings.setOnClickListener(v -> openLauncherSettingsMenu());
         btnReorder = findViewById(R.id.btnReorder);
         btnReorder.setOnClickListener(v -> toggleReorder());
         btnReorder.setVisibility(cfg.reorderButton ? View.VISIBLE : View.GONE);
         btnSettings.setOnLongClickListener(v -> {
-            showSettingsMenu();
+            openLauncherSettingsMenu();
             return true;
         });
 
@@ -490,6 +658,8 @@ public class MainActivity extends Activity implements AppAdapter.TileListener {
                     .removeCapability(NetworkCapabilities.NET_CAPABILITY_NOT_VPN)
                     .build(), vpnCallback);
         }
+        getSharedPreferences(Config.SETTINGS_NAME, MODE_PRIVATE)
+                .registerOnSharedPreferenceChangeListener(layoutChoicesListener);
         // Not after recreate(): the launch intent survives it and would open the settings again.
         if (savedInstanceState == null) openLauncherSettingsIfAsked(getIntent());
     }
@@ -497,26 +667,61 @@ public class MainActivity extends Activity implements AppAdapter.TileListener {
     private boolean openLauncherSettingsIfAsked(Intent intent) {
         if (intent == null || !ACTION_LAUNCHER_SETTINGS.equals(intent.getAction())) return false;
         setIntent(new Intent(Intent.ACTION_MAIN));
-        startActivityForResult(new Intent(this, LauncherSettingsActivity.class), LAUNCHER_SETTINGS_REQUEST);
+        openLauncherSettingsMenu();
         return true;
     }
 
+    /** Update the visible desktop behind the translucent menu without rebuilding either Activity. */
+    private void previewColumns() {
+        Config config = Config.load(this);
+        if (COLUMNS == config.columns) return;
+        COLUMNS = config.columns;
+        cancelPendingFocusScroll();
+        hideGlass();
+        hideHero();
+        GridLayoutManager layout = (GridLayoutManager) grid.getLayoutManager();
+        layout.setSpanCount(COLUMNS);
+        if (dockRow) {
+            grid.removeItemDecorationAt(0);
+            grid.addItemDecoration(new DockDecoration(COLUMNS, density));
+        }
+        adapter = new AppAdapter(this, this, COLUMNS, config);
+        adapter.setSavedOrder(Order.ranks(Order.load(Order.file(this)), dockApps));
+        grid.setAdapter(adapter);
+        reloadTiles();
+        updateDesktopLayout.run();
+        layout.scrollToPositionWithOffset(0, 0);
+        // Refresh the glass only after the resized icons have been drawn into Home's window.
+        grid.getViewTreeObserver().addOnPreDrawListener(new android.view.ViewTreeObserver.OnPreDrawListener() {
+            @Override public boolean onPreDraw() {
+                grid.getViewTreeObserver().removeOnPreDrawListener(this);
+                grid.post(() -> FrostedMenu.refresh(MainActivity.this));
+                return true;
+            }
+        });
+    }
+
+    private void openLauncherSettingsMenu() {
+        FrostedMenu.capture(this, () -> startActivityForResult(
+                new Intent(this, LauncherSettingsActivity.class), LAUNCHER_SETTINGS_REQUEST));
+    }
+
     /**
-     * A theme's full-screen picture behind everything. Decoded once at the size CENTER_CROP shows, so it
+     * A full-screen playlist picture behind everything. Decoded once at the size CENTER_CROP shows, so it
      * costs a screen-sized bitmap (about 4 MB at 1080p), which is the price of a wallpaper on a 1 GB TV.
      * A picture over 4K is refused rather than decoded (#166); the plain colour stays.
      */
-    private void showWallpaper(File file) {
+    private boolean showWallpaper(File file, boolean fadeIn) {
         try {
             android.util.DisplayMetrics dm = getResources().getDisplayMetrics();
             android.graphics.BitmapFactory.Options opts = new android.graphics.BitmapFactory.Options();
             opts.inJustDecodeBounds = true;
             android.graphics.BitmapFactory.decodeFile(file.getPath(), opts);
             int w = opts.outWidth, h = opts.outHeight;
-            if (w <= 0 || h <= 0) return;
+            if (w <= 0 || h <= 0) return false;
             int sample = WallpaperSize.sampleSize(w, h, dm.widthPixels, dm.heightPixels);
             // The limit applies to what is decoded, so a 12 MP photo still works once it is sampled down.
-            if (!WallpaperSize.accepted(w / sample, h / sample)) return;
+            if (!WallpaperSize.accepted(w / sample, h / sample)) return false;
             opts.inJustDecodeBounds = false;
             opts.inSampleSize = sample;
             int[] scale = WallpaperSize.coverScale(w / sample, h / sample, dm.widthPixels, dm.heightPixels);
@@ -527,30 +732,283 @@ public class MainActivity extends Activity implements AppAdapter.TileListener {
             }
             opts.inPreferredConfig = android.graphics.Bitmap.Config.RGB_565;   // no alpha needed, half the memory
             android.graphics.Bitmap bmp = android.graphics.BitmapFactory.decodeFile(file.getPath(), opts);
-            if (bmp == null) return;
+            if (bmp == null) return false;
             android.widget.ImageView wall = new android.widget.ImageView(this);
             wall.setScaleType(android.widget.ImageView.ScaleType.CENTER_CROP);
             wall.setImageBitmap(bmp);
+            wall.setAlpha(fadeIn ? 0f : 1f);
+            wallpaperLayer = wall;
             root.addView(wall, 0, new FrameLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT));
+            if (fadeIn) revealWallpaperLayer();
+            return true;
         } catch (Exception | OutOfMemoryError e) {
             // A bad or huge picture must never take the home screen down; the plain colour stays.
+            return false;
         }
     }
 
-    /**
-     * Home pressed while Home is already in front: singleTask delivers it here, then onResume runs.
-     * Back to the top with the first dock tile focused, like the stock launcher. Back from an app
-     * never comes this way, so returning to the app you left from is unchanged (#118).
-     */
+    private void showWallpaperItem(Config.WallpaperItem item, boolean fadeIn) {
+        wallpaperLocationOverlay.setFocusable(!item.sourceUrl.isEmpty());
+        wallpaperLocationOverlay.setClickable(!item.sourceUrl.isEmpty());
+        wallpaperLocationOverlay.setOnClickListener(item.sourceUrl.isEmpty() ? null : v -> {
+            try {
+                startActivity(new Intent(Intent.ACTION_VIEW, android.net.Uri.parse(item.sourceUrl).buildUpon()
+                        .appendQueryParameter("utm_source", "cleanyourtv")
+                        .appendQueryParameter("utm_medium", "referral").build()));
+            } catch (android.content.ActivityNotFoundException e) {
+                android.widget.Toast.makeText(this, R.string.not_available, android.widget.Toast.LENGTH_SHORT).show();
+            }
+        });
+        wallpaperCredit.setText(item.photographer + " / Unsplash");
+        wallpaperCredit.setVisibility(item.sourceUrl.isEmpty() ? View.GONE : View.VISIBLE);
+        wallpaperLocationZh.setText(item.locationZh);
+        wallpaperLocationEn.setText(item.locationEn);
+        wallpaperLocationZh.setVisibility(item.locationZh.isEmpty() ? View.GONE : View.VISIBLE);
+        wallpaperLocationEn.setVisibility(item.locationEn.isEmpty() ? View.GONE : View.VISIBLE);
+        wallpaperLocationOverlay.setVisibility(!item.locationZh.isEmpty() || !item.locationEn.isEmpty()
+                || !item.sourceUrl.isEmpty() ? View.VISIBLE : View.GONE);
+        wallpaperHeaderShade.setVisibility(View.VISIBLE);
+        if (updateDesktopLayout != null) grid.post(updateDesktopLayout);
+        wallpaperFadeIn = fadeIn;
+        if (item.video) showWallpaperVideo(item.file, fadeIn);
+        else showWallpaper(item.file, fadeIn);
+    }
+
+    private void showWallpaperVideo(File file, boolean fadeIn) {
+        wallpaperVideoFile = file;
+        TextureView video = new TextureView(this);
+        wallpaperVideoView = video;
+        wallpaperLayer = video;
+        video.setAlpha(fadeIn ? 0f : 1f);
+        video.setOpaque(false);
+        video.setFocusable(false);
+        video.setImportantForAccessibility(View.IMPORTANT_FOR_ACCESSIBILITY_NO);
+        video.setSurfaceTextureListener(new TextureView.SurfaceTextureListener() {
+            @Override
+            public void onSurfaceTextureAvailable(SurfaceTexture surface, int width, int height) {
+                startWallpaperVideo(surface);
+            }
+
+            @Override
+            public void onSurfaceTextureSizeChanged(SurfaceTexture surface, int width, int height) {}
+
+            @Override
+            public boolean onSurfaceTextureDestroyed(SurfaceTexture surface) {
+                if (video == wallpaperVideoView) releaseWallpaperVideo();
+                return true;
+            }
+
+            @Override
+            public void onSurfaceTextureUpdated(SurfaceTexture surface) {}
+        });
+        root.addView(video, 0, new FrameLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT));
+        if (video.isAvailable()) startWallpaperVideo(video.getSurfaceTexture());
+    }
+
+    private void startWallpaperVideo(SurfaceTexture texture) {
+        TextureView video = wallpaperVideoView;
+        File file = wallpaperVideoFile;
+        Handler playerHandler = wallpaperPlayerHandler;
+        if (!resumed || wallpaperPlayback != null || wallpaperPlayerStarting || file == null || video == null
+                || video.getVisibility() != View.VISIBLE || playerHandler == null) return;
+        wallpaperPlayerStarting = true;
+        long generation = ++wallpaperVideoGeneration;
+        boolean fadeIn = wallpaperFadeIn;
+        playerHandler.post(() -> {
+            MediaPlayer player = new MediaPlayer();
+            Surface surface = new Surface(texture);
+            WallpaperPlayback playback = new WallpaperPlayback(player, surface);
+            try {
+                player.setDataSource(file.getAbsolutePath());
+                player.setSurface(surface);
+                player.setVolume(0f, 0f);
+                player.setOnPreparedListener(mp -> {
+                    if (generation != wallpaperVideoGeneration) {
+                        playback.release();
+                        return;
+                    }
+                    mp.setLooping(true);
+                    if (resumed) mp.start();
+                    handler.post(() -> {
+                        if (generation == wallpaperVideoGeneration && video == wallpaperVideoView
+                                && fadeIn && !isDestroyed()) revealWallpaperLayer();
+                    });
+                });
+                player.setOnErrorListener((mp, what, extra) -> {
+                    if (generation == wallpaperVideoGeneration) {
+                        handler.post(() -> failWallpaperVideo(generation,
+                                new IOException("MediaPlayer error " + what + "/" + extra)));
+                    } else {
+                        playback.release();
+                    }
+                    return true;
+                });
+                if (generation != wallpaperVideoGeneration) {
+                    playback.release();
+                    return;
+                }
+                handler.post(() -> {
+                    if (generation != wallpaperVideoGeneration || video != wallpaperVideoView || isDestroyed()) {
+                        playerHandler.post(playback::release);
+                        return;
+                    }
+                    wallpaperPlayback = playback;
+                    wallpaperPlayerStarting = false;
+                });
+                player.prepareAsync();
+            } catch (IOException | IllegalArgumentException | IllegalStateException e) {
+                playback.release();
+                handler.post(() -> failWallpaperVideo(generation, e));
+            }
+        });
+    }
+
+    private void failWallpaperVideo(long generation, Exception error) {
+        if (generation != wallpaperVideoGeneration) return;
+        android.util.Log.w("TvHome", "Could not play wallpaper video", error);
+        releaseWallpaperVideo();
+        if (wallpaperVideoView != null) wallpaperVideoView.setVisibility(View.GONE);
+        wallpaperLocationOverlay.setVisibility(View.GONE);
+        wallpaperHeaderShade.setVisibility(View.GONE);
+    }
+
+    private void releaseWallpaperVideo() {
+        releaseWallpaperVideo(null);
+    }
+
+    private void releaseWallpaperVideo(Runnable afterRelease) {
+        wallpaperVideoGeneration++;
+        wallpaperPlayerStarting = false;
+        WallpaperPlayback playback = wallpaperPlayback;
+        wallpaperPlayback = null;
+        Handler playerHandler = wallpaperPlayerHandler;
+        if (playerHandler == null) return;
+        playerHandler.post(() -> {
+            if (playback != null) playback.release();
+            if (afterRelease != null) {
+                handler.post(() -> {
+                    if (!isFinishing() && !isDestroyed()) afterRelease.run();
+                });
+            }
+        });
+    }
+
+    private void revealWallpaperLayer() {
+        View layer = wallpaperLayer;
+        if (layer == null) return;
+        layer.animate().cancel();
+        layer.animate().alpha(1f).setDuration(720L).start();
+        wallpaperFadeIn = false;
+    }
+
+    private void clearWallpaperLayer() {
+        View layer = wallpaperLayer;
+        if (layer == null) return;
+        layer.animate().cancel();
+        if (layer == wallpaperVideoView) releaseWallpaperVideo();
+        if (layer instanceof android.widget.ImageView) {
+            android.widget.ImageView image = (android.widget.ImageView) layer;
+            Drawable drawable = image.getDrawable();
+            if (drawable instanceof BitmapDrawable) {
+                Bitmap bitmap = ((BitmapDrawable) drawable).getBitmap();
+                image.setImageDrawable(null);
+                if (bitmap != null && !bitmap.isRecycled()) bitmap.recycle();
+            }
+        }
+        root.removeView(layer);
+        wallpaperLayer = null;
+        wallpaperVideoView = null;
+        wallpaperVideoFile = null;
+    }
+
+    private int randomLocalWallpaperIndex() {
+        SharedPreferences settings = getSharedPreferences(Config.SETTINGS_NAME, MODE_PRIVATE);
+        String previous = settings.getString(LAST_LOCAL_WALLPAPER_KEY, "");
+        List<Integer> candidates = new ArrayList<>();
+        for (int i = 0; i < wallpaperItems.size(); i++) {
+            if (!wallpaperItems.get(i).file.getAbsolutePath().equals(previous)) candidates.add(i);
+        }
+        // A single wallpaper still plays normally; otherwise avoid the last one, even after restart.
+        return candidates.isEmpty() ? 0 : candidates.get(ThreadLocalRandom.current().nextInt(candidates.size()));
+    }
+
+    private void showLocalWallpaper(int index, boolean fadeIn) {
+        Config.WallpaperItem item = wallpaperItems.get(index);
+        showWallpaperItem(item, fadeIn);
+        getSharedPreferences(Config.SETTINGS_NAME, MODE_PRIVATE).edit()
+                .putString(LAST_LOCAL_WALLPAPER_KEY, item.file.getAbsolutePath()).apply();
+    }
+
+    private void scheduleWallpaperSwitch() {
+        handler.removeCallbacks(wallpaperSwitchTask);
+        if (!resumed || (unsplashWallpapers == null && wallpaperItems.size() < 2)) return;
+        int minutes = getSharedPreferences(Config.SETTINGS_NAME, MODE_PRIVATE).getInt(
+                Config.WALLPAPER_SWITCH_INTERVAL_KEY, Config.WALLPAPER_SWITCH_INTERVAL_DEFAULT_MINUTES);
+        handler.postDelayed(wallpaperSwitchTask, Math.max(1, minutes) * 60_000L);
+    }
+
+    private void switchToNextWallpaper() {
+        if (unsplashWallpapers != null) {
+            requestUnsplashWallpaper();
+            return;
+        }
+        if (!resumed || wallpaperItems.size() < 2 || wallpaperLayer == null) return;
+        int next = randomLocalWallpaperIndex();
+        View outgoing = wallpaperLayer;
+        outgoing.animate().cancel();
+        outgoing.animate().alpha(0f).setDuration(520L).withEndAction(() -> {
+            if (!resumed) {
+                outgoing.setAlpha(1f);
+                return;
+            }
+            if (outgoing == wallpaperVideoView) {
+                wallpaperVideoView = null;
+                wallpaperVideoFile = null;
+                root.removeView(outgoing);
+                wallpaperLayer = null;
+                releaseWallpaperVideo(() -> {
+                    showLocalWallpaper(next, true);
+                    scheduleWallpaperSwitch();
+                });
+                return;
+            }
+            clearWallpaperLayer();
+            showLocalWallpaper(next, true);
+            scheduleWallpaperSwitch();
+        }).start();
+    }
+
+    private void requestUnsplashWallpaper() {
+        if (!resumed) return;
+        File current = unsplashWallpaper == null ? null : unsplashWallpaper.file;
+        unsplashWallpapers.next(current, item -> {
+            if (resumed && item == null && current == null) {
+                android.widget.Toast.makeText(this, R.string.unsplash_load_failed, android.widget.Toast.LENGTH_LONG).show();
+            }
+            if (!resumed || item == null || item.file.equals(current)) {
+                scheduleWallpaperSwitch();
+                return;
+            }
+            Runnable show = () -> {
+                if (!resumed) return;
+                clearWallpaperLayer();
+                unsplashWallpaper = item;
+                showWallpaperItem(item, true);
+                scheduleWallpaperSwitch();
+            };
+            if (wallpaperLayer == null) show.run();
+            else wallpaperLayer.animate().alpha(0f).setDuration(520L).withEndAction(show).start();
+        });
+    }
+
+    /** Home keeps the current app and scroll position, including repeated Home presses. */
     @Override
     protected void onNewIntent(Intent intent) {
         super.onNewIntent(intent);
         if (openLauncherSettingsIfAsked(intent)) return;
         if (intent == null || !intent.hasCategory(Intent.CATEGORY_HOME)) return;
-        grid.scrollToPosition(0);
-        lastFocused = 0;
-        lastFocusedKey = adapter.getItemCount() > 0 ? adapter.keyAt(0) : null;
-        rebuildOnResume = true;
+        if (reordering) endReorder();
     }
 
     @Override
@@ -566,6 +1024,16 @@ public class MainActivity extends Activity implements AppAdapter.TileListener {
     @Override
     protected void onResume() {
         super.onResume();
+        if (UnsplashWallpapers.selected(this) != (unsplashWallpapers != null)) {
+            recreate();
+            return;
+        }
+        resumed = true;
+        if (unsplashWallpapers != null && unsplashWallpaper == null) requestUnsplashWallpaper();
+        scheduleWallpaperSwitch();
+        if (wallpaperVideoView != null && wallpaperVideoView.isAvailable()) {
+            startWallpaperVideo(wallpaperVideoView.getSurfaceTexture());
+        }
         // A festival that started or ended while Home was in the background: rebuild with or without it.
         if (festive != festival.active(LocalDate.now())) {
             recreate();
@@ -591,12 +1059,41 @@ public class MainActivity extends Activity implements AppAdapter.TileListener {
                 handler.postDelayed(this::playPetalShower, 450);
             }
         }
+        scheduleIdleTimeout();
+        runPendingSettingsAction();
     }
 
     @Override
     protected void onActivityResult(int requestCode, int resultCode, Intent data) {
         super.onActivityResult(requestCode, resultCode, data);
-        if (requestCode == LAUNCHER_SETTINGS_REQUEST && resultCode == RESULT_OK) recreate();
+        if (requestCode != LAUNCHER_SETTINGS_REQUEST || resultCode != RESULT_OK) return;
+        pendingSettingsAction = data == null ? null : data.getStringExtra(LauncherSettingsActivity.EXTRA_MENU_ACTION);
+        if (data != null && data.getBooleanExtra(LauncherSettingsActivity.EXTRA_LAYOUT_CHANGED, false)) {
+            recreate();
+        } else {
+            scheduleWallpaperSwitch();
+            scheduleIdleTimeout();
+        }
+    }
+
+    @Override
+    protected void onSaveInstanceState(Bundle state) {
+        state.putString(LauncherSettingsActivity.EXTRA_MENU_ACTION, pendingSettingsAction);
+        super.onSaveInstanceState(state);
+    }
+
+    private void runPendingSettingsAction() {
+        if (pendingSettingsAction == null || !resumed || !hasWindowFocus()) return;
+        String action = pendingSettingsAction;
+        pendingSettingsAction = null;
+        // Wait for the resumed/recreated grid to finish restoring its focus before opening a tool.
+        grid.post(() -> {
+            switch (action) {
+                case LauncherSettingsActivity.MENU_TV_SETTINGS: openSystemSettingsFromPanel(); break;
+                case LauncherSettingsActivity.MENU_MODULE_CARDS: showModuleCards(); break;
+                case LauncherSettingsActivity.MENU_REORDER: toggleReorder(); break;
+            }
+        });
     }
 
     /** Rebuilds the tiles (and the module cards), then puts focus back where it was. */
@@ -664,7 +1161,12 @@ public class MainActivity extends Activity implements AppAdapter.TileListener {
         grid.post(() -> {
             int pos = adapter.positionOf(returnKey);
             if (returnToLibrary || libraryFocusPending) focusLibrary();
-            else focusTile(pos >= 0 ? pos : returnSlot);
+            else if (pendingDesktopScroll != null) {
+                int scroll = pendingDesktopScroll;
+                pendingDesktopScroll = null;
+                ((GridLayoutManager) grid.getLayoutManager()).scrollToPositionWithOffset(0, -scroll);
+                refocusAfterLayout(pos >= 0 ? pos : returnSlot);
+            } else focusTile(pos >= 0 ? pos : returnSlot);
             tilesReady = true;
             showCardPrompt();
         });
@@ -673,6 +1175,15 @@ public class MainActivity extends Activity implements AppAdapter.TileListener {
     @Override
     protected void onPause() {
         super.onPause();
+        resumed = false;
+        handler.removeCallbacks(wallpaperSwitchTask);
+        if (wallpaperLayer != null) {
+            wallpaperLayer.animate().cancel();
+            wallpaperLayer.setAlpha(1f);
+        }
+        handler.removeCallbacks(idleTimeout);
+        leaveIdleMode(false);
+        releaseWallpaperVideo();
         endReorder();   // Home or another app while reordering keeps the order so far
         stopAmbientAnimation();
         heroName.animate().cancel();
@@ -688,6 +1199,216 @@ public class MainActivity extends Activity implements AppAdapter.TileListener {
     }
 
     @Override
+    public void onUserInteraction() {
+        super.onUserInteraction();
+        if (idleMode) leaveIdleMode(true);
+        scheduleIdleTimeout();
+    }
+
+    private void scheduleIdleTimeout() {
+        handler.removeCallbacks(idleTimeout);
+        if (!resumed) return;
+        int seconds = getSharedPreferences(Config.SETTINGS_NAME, MODE_PRIVATE)
+                .getInt(Config.IDLE_TIMEOUT_KEY, Config.IDLE_TIMEOUT_DEFAULT_SECONDS);
+        if (seconds > 0) handler.postDelayed(idleTimeout, seconds * 1000L);
+    }
+
+    private void enterIdleMode() {
+        if (idleMode || !resumed) return;
+        idleMode = true;
+        wallpaperLocationOverlay.setClipBounds(null);
+        idlePositionIndex = -1;
+        allowIdleClockOverflow(true);
+        for (int i = 0; i < idleFadeViews.length; i++) {
+            View view = idleFadeViews[i];
+            idleFadeAlphas[i] = view.getAlpha();
+            view.animate().cancel();
+            view.animate().alpha(0f).setDuration(600).start();
+        }
+        idlePositionIndex = 0;
+        boolean[] corners = IDLE_CORNERS[idlePositionIndex];
+        animateIdlePosition(corners[0], corners[1], corners[2], corners[3]);
+        handler.postDelayed(idleShift, IDLE_SHIFT_MS);
+    }
+
+    private void leaveIdleMode(boolean animate) {
+        if (!idleMode) return;
+        idleMode = false;
+        idlePositionIndex = -1;
+        handler.removeCallbacks(idleShift);
+        for (int i = 0; i < idleFadeViews.length; i++) {
+            View view = idleFadeViews[i];
+            view.animate().cancel();
+            if (animate) view.animate().alpha(idleFadeAlphas[i]).setDuration(420).start();
+            else view.setAlpha(idleFadeAlphas[i]);
+        }
+        for (int i = 0; i < idleClockViews.length; i++) {
+            View view = idleClockViews[i];
+            view.animate().cancel();
+            if (animate) {
+                if (i == idleClockViews.length - 1) {
+                    view.animate().translationX(idleClockBaseX[i]).translationY(idleClockBaseY[i])
+                            .setDuration(420).withEndAction(this::allowIdleClockOverflowAfterRestore).start();
+                } else {
+                    view.animate().translationX(idleClockBaseX[i]).translationY(idleClockBaseY[i])
+                            .setDuration(420).start();
+                }
+            } else {
+                view.setTranslationX(idleClockBaseX[i]);
+                view.setTranslationY(idleClockBaseY[i]);
+            }
+        }
+        wallpaperLocationOverlay.animate().cancel();
+        wallpaperLocationZh.setGravity(wallpaperLocationZhBaseGravity);
+        wallpaperLocationEn.setGravity(wallpaperLocationEnBaseGravity);
+        wallpaperCredit.setGravity(wallpaperLocationEnBaseGravity);
+        wallpaperLocationOverlay.setTranslationX(wallpaperLocationBaseX);
+        updateWallpaperLocationPosition();
+        if (!animate) allowIdleClockOverflow(false);
+    }
+
+    private void saveDesktopScroll() {
+        getSharedPreferences("desktop_position", MODE_PRIVATE).edit()
+                .putInt("scroll", wallpaperScrollOffset).apply();
+    }
+
+    /** Caption and apps share a content origin; scrolling preserves their measured gap. */
+    private void updateWallpaperLocationPosition() {
+        if (grid == null) return;
+        GridLayoutManager lm = (GridLayoutManager) grid.getLayoutManager();
+        View first = lm.findViewByPosition(0);
+        if (first != null) wallpaperScrollOffset = grid.getPaddingTop() - lm.getDecoratedTop(first);
+        if (wallpaperLocationOverlay.getVisibility() != View.VISIBLE) return;
+        Rect viewport = new Rect(0, 0, grid.getWidth(), grid.getHeight());
+        root.offsetDescendantRectToMyCoords(grid, viewport);
+        float contentTop = viewport.top + grid.getPaddingTop() - wallpaperScrollOffset;
+        wallpaperLocationBaseY = contentTop - wallpaperLocationOverlay.getTop()
+                - wallpaperLocationOverlay.getHeight() - Math.round(24 * density)
+                - (heroName != null && heroName.getVisibility() != View.GONE && dockRow
+                   ? heroName.getMeasuredHeight() + Math.round(40 * density) : 0);
+        if (idleMode) return;
+        wallpaperLocationOverlay.animate().cancel();
+        wallpaperLocationOverlay.setTranslationY(wallpaperLocationBaseY);
+        int clippedTop = Math.max(0, Math.min(wallpaperLocationOverlay.getHeight(),
+                Math.round(viewport.top - wallpaperLocationOverlay.getY())));
+        wallpaperLocationOverlay.setClipBounds(new Rect(0, clippedTop,
+                wallpaperLocationOverlay.getWidth(), wallpaperLocationOverlay.getHeight()));
+    }
+
+    private void animateIdlePosition(boolean clockRight, boolean clockBottom,
+                                     boolean placeRight, boolean placeBottom) {
+        Rect clockBounds = idleClockBounds();
+        if (clockBounds == null || root.getWidth() == 0 || root.getHeight() == 0) return;
+        int margin = Math.round(48 * density);
+        float clockX = clockRight ? root.getWidth() - margin - clockBounds.width() : margin;
+        float clockY = clockBottom ? root.getHeight() - margin - clockBounds.height() : margin;
+        animateViewsBy(idleClockViews, clockX - clockBounds.left, clockY - clockBounds.top, 1200);
+
+        if (wallpaperLocationOverlay.getVisibility() != View.VISIBLE
+                || wallpaperLocationOverlay.getWidth() == 0 || wallpaperLocationOverlay.getHeight() == 0) return;
+        int locationGravity = placeRight ? Gravity.RIGHT : wallpaperLocationZhBaseGravity;
+        wallpaperLocationZh.setGravity(locationGravity);
+        wallpaperLocationEn.setGravity(placeRight ? Gravity.RIGHT : wallpaperLocationEnBaseGravity);
+        wallpaperCredit.setGravity(placeRight ? Gravity.RIGHT : wallpaperLocationEnBaseGravity);
+        Rect placeBounds = viewBoundsInRoot(wallpaperLocationOverlay);
+        float placeX = placeRight ? root.getWidth() - margin - placeBounds.width() : margin;
+        float placeY = placeBottom ? root.getHeight() - margin - placeBounds.height() : margin;
+        wallpaperLocationOverlay.animate().cancel();
+        wallpaperLocationOverlay.animate()
+                .translationX(wallpaperLocationOverlay.getTranslationX() + placeX - placeBounds.left)
+                .translationY(wallpaperLocationOverlay.getTranslationY() + placeY - placeBounds.top)
+                .setDuration(1200).start();
+    }
+
+    private void animateViewsBy(View[] views, float dx, float dy, long duration) {
+        for (View view : views) {
+            view.animate().cancel();
+            view.animate().translationX(view.getTranslationX() + dx)
+                    .translationY(view.getTranslationY() + dy).setDuration(duration).start();
+        }
+    }
+
+    private Rect idleClockBounds() {
+        Rect bounds = new Rect();
+        boolean found = false;
+        for (View view : idleClockViews) {
+            if (view.getVisibility() != View.VISIBLE || view.getWidth() == 0 || view.getHeight() == 0) continue;
+            Rect part = view instanceof TextView ? textBoundsInRoot((TextView) view) : viewBoundsInRoot(view);
+            if (part == null || part.isEmpty()) continue;
+            if (found) bounds.union(part);
+            else {
+                bounds.set(part);
+                found = true;
+            }
+        }
+        return found ? bounds : null;
+    }
+
+    private Rect textBoundsInRoot(TextView view) {
+        Layout layout = view.getLayout();
+        if (layout == null || view.getText().length() == 0) return null;
+        int[] viewLocation = new int[2];
+        int[] rootLocation = new int[2];
+        view.getLocationOnScreen(viewLocation);
+        root.getLocationOnScreen(rootLocation);
+        float left = Float.MAX_VALUE;
+        float right = Float.MIN_VALUE;
+        for (int line = 0; line < layout.getLineCount(); line++) {
+            left = Math.min(left, viewLocation[0] + view.getCompoundPaddingLeft() + layout.getLineLeft(line));
+            right = Math.max(right, viewLocation[0] + view.getCompoundPaddingLeft() + layout.getLineRight(line));
+        }
+        int top = viewLocation[1] + view.getCompoundPaddingTop() + layout.getLineTop(0);
+        int bottom = viewLocation[1] + view.getCompoundPaddingTop() + layout.getLineBottom(layout.getLineCount() - 1);
+        return new Rect(Math.round(left - rootLocation[0]), top - rootLocation[1],
+                Math.round(right - rootLocation[0]), bottom - rootLocation[1]);
+    }
+
+    private Rect viewBoundsInRoot(View view) {
+        int[] viewLocation = new int[2];
+        int[] rootLocation = new int[2];
+        view.getLocationOnScreen(viewLocation);
+        root.getLocationOnScreen(rootLocation);
+        int left = viewLocation[0] - rootLocation[0];
+        int top = viewLocation[1] - rootLocation[1];
+        return new Rect(left, top, left + view.getWidth(), top + view.getHeight());
+    }
+
+    private void allowIdleClockOverflow(boolean allow) {
+        if (allow) {
+            idleClipGroups.clear();
+            idleClipChildrenDefaults.clear();
+            idleClipToPaddingDefaults.clear();
+            for (View view : idleClockViews) {
+                ViewParent parent = view.getParent();
+                while (parent instanceof ViewGroup) {
+                    ViewGroup group = (ViewGroup) parent;
+                    if (!idleClipGroups.contains(group)) {
+                        idleClipGroups.add(group);
+                        idleClipChildrenDefaults.add(group.getClipChildren());
+                        idleClipToPaddingDefaults.add(group.getClipToPadding());
+                        group.setClipChildren(false);
+                        group.setClipToPadding(false);
+                    }
+                    if (group == root) break;
+                    parent = group.getParent();
+                }
+            }
+        } else {
+            for (int i = 0; i < idleClipGroups.size(); i++) {
+                idleClipGroups.get(i).setClipChildren(idleClipChildrenDefaults.get(i));
+                idleClipGroups.get(i).setClipToPadding(idleClipToPaddingDefaults.get(i));
+            }
+            idleClipGroups.clear();
+            idleClipChildrenDefaults.clear();
+            idleClipToPaddingDefaults.clear();
+        }
+    }
+
+    private void allowIdleClockOverflowAfterRestore() {
+        allowIdleClockOverflow(false);
+    }
+
+    @Override
     protected void onStop() {
         super.onStop();
         unregisterReceiver(packageReceiver);
@@ -698,6 +1419,7 @@ public class MainActivity extends Activity implements AppAdapter.TileListener {
     public void onWindowFocusChanged(boolean hasFocus) {
         super.onWindowFocusChanged(hasFocus);
         if (hasFocus) {
+            runPendingSettingsAction();
             if (libraryFocusPending && appLibrary == null) focusLibrary();
             showCardPrompt();
         }
@@ -705,6 +1427,11 @@ public class MainActivity extends Activity implements AppAdapter.TileListener {
 
     @Override
     protected void onDestroy() {
+        getSharedPreferences(Config.SETTINGS_NAME, MODE_PRIVATE)
+                .unregisterOnSharedPreferenceChangeListener(layoutChoicesListener);
+        if (unsplashWallpapers != null) unsplashWallpapers.close();
+        handler.removeCallbacks(wallpaperSwitchTask);
+        releaseWallpaperVideo();
         super.onDestroy();
         ConnectivityManager cm = getSystemService(ConnectivityManager.class);
         TvInputManager tim = (TvInputManager) getSystemService(TV_INPUT_SERVICE);
@@ -725,8 +1452,8 @@ public class MainActivity extends Activity implements AppAdapter.TileListener {
         for (int code : settingsKeycodes) {
             if (event.getKeyCode() != code) continue;
             if (event.getAction() == KeyEvent.ACTION_UP && !event.isCanceled()) {
-                open(settingsKeyPanel ? new Intent(this, QuickSettingsActivity.class)
-                        : systemIntent(Settings.ACTION_SETTINGS));
+                if (settingsKeyPanel) openLauncherSettingsMenu();
+                else open(systemIntent(Settings.ACTION_SETTINGS));
             }
             return true;
         }
@@ -938,10 +1665,13 @@ public class MainActivity extends Activity implements AppAdapter.TileListener {
     public void onTileFocused(int position, View card) {
         lastFocused = position;
         lastFocusedKey = adapter.keyAt(position);
+        // Save when focus settles on an app: a TV may kill Home without calling onPause.
+        getSharedPreferences("desktop_position", MODE_PRIVATE).edit()
+                .putString("app", lastFocusedKey).putInt("slot", lastFocused).apply();
         // Tile rect in root coordinates, using layout positions (ignores the scale animation).
         Rect r = new Rect(0, 0, card.getWidth(), card.getHeight());
         root.offsetDescendantRectToMyCoords(card, r);
-        float pad = 6f * density;        // matches GlassView's glow inset
+        float pad = 6f * density;        // matches GlassView's rim inset
         float scale = adapter.focusScale();
         float w = card.getWidth() * scale + 2 * pad;
         float h = card.getHeight() * scale + 2 * pad;
@@ -976,9 +1706,9 @@ public class MainActivity extends Activity implements AppAdapter.TileListener {
             springY.animateToFinalPosition(y - glassScrollShift);
         }
         View item = (View) card.getParent();
-        if (dockRow && position < COLUMNS) {
-            // Dock: park it at the bottom of the screen and show the top shelf for this app.
-            int decoratedTop = item.getTop() - (int) (6 * density);
+        if (position < COLUMNS) {
+            // Returning to the first row restores the background showcase space in either layout.
+            int decoratedTop = item.getTop() - (dockRow ? (int) (6 * density) : 0);
             int dy = decoratedTop - grid.getPaddingTop();
             // A 1px mismatch used to start a scroll on every dock move. Only scroll when the row is
             // actually off; reduced motion does it in one jump so it does not fight the highlight.
@@ -987,7 +1717,8 @@ public class MainActivity extends Activity implements AppAdapter.TileListener {
                 if (!animations || reducedMotion) grid.scrollBy(0, dy);
                 else grid.smoothScrollBy(0, dy);
             }
-            showHero(position, scroll ? r.top - dy : r.top);
+            if (dockRow) showHero(position, scroll ? r.top - dy : r.top);
+            else showGlowOnly(position);
         } else {
             // A plain grid (dock_row false) has no dock to carry the glow, so it follows every tile there.
             if (dockRow) hideHero();
@@ -1493,7 +2224,7 @@ public class MainActivity extends Activity implements AppAdapter.TileListener {
         if (shamsi) shamsiDate.setText(Shamsi.today());
     }
 
-    /** Shows the Wi-Fi network name on the button when we can read it, otherwise the connection type. */
+    /** Keeps the current network name and status available to accessibility while the button shows only its icon. */
     private void updateWifiLabel() {
         String text = getString(R.string.wifi);
         boolean vpn = false, online = false;
@@ -1539,23 +2270,13 @@ public class MainActivity extends Activity implements AppAdapter.TileListener {
         }
         // With a VPN app configured, a VPN that is down matters too: show a red "VPN off" capsule then.
         boolean vpnDown = !vpn && online && !vpnApp.isEmpty();
+        String description = text;
         if (vpn || vpnDown) {
-            // Network name, then the green lock-and-VPN (or red "VPN off") capsule drawn in place of the word.
             String badge = getString(vpn ? R.string.vpn : R.string.vpn_off);
-            VpnBadge span = new VpnBadge(vpn ? getDrawable(R.drawable.ic_lock) : null, density);
-            // The pill has a maximum width and ellipsizes at the end, which would cut the badge off after
-            // a long network name, so shorten the name to whatever room the badge leaves. The total paddings
-            // include the Wi-Fi icon.
-            TextPaint paint = btnWifi.getPaint();
-            float room = btnWifi.getMaxWidth() - btnWifi.getTotalPaddingStart() - btnWifi.getTotalPaddingEnd()
-                    - span.getSize(paint, badge, 0, badge.length(), null) - paint.measureText(" ") - 2 * density;
-            text = TextUtils.ellipsize(text, paint, Math.max(0, room), TextUtils.TruncateAt.END).toString();
-            SpannableString label = new SpannableString(text + " " + badge);
-            label.setSpan(span, text.length() + 1, label.length(), Spanned.SPAN_EXCLUSIVE_EXCLUSIVE);
-            btnWifi.setText(label);
-        } else {
-            btnWifi.setText(text);
+            description += ", " + badge;
         }
+        btnWifi.setContentDescription(description);
+        btnWifi.setText("");
         if (festive && diya != null) {
             if (online && flame == 0) flame = 3;   // online some other way (cellular, USB tethering)
             diya.setSteady(steady);
@@ -1684,6 +2405,14 @@ public class MainActivity extends Activity implements AppAdapter.TileListener {
         }
     }
 
+    private void openSystemSettingsFromPanel() {
+        try {
+            startActivity(systemIntent(Settings.ACTION_SETTINGS));
+        } catch (ActivityNotFoundException e) {
+            Toast.makeText(this, R.string.not_available, Toast.LENGTH_SHORT).show();
+        }
+    }
+
     /** Switches to a passthrough input (HDMI, AV). The standard way is ACTION_VIEW on its channel URI,
      *  which the Live TV app handles; where nothing takes that, the configured `input_action` is sent
      *  with the same URI instead (XGIMI's HDMI player only answers com.xgimi.action.hdmiPlayer). */
@@ -1705,6 +2434,16 @@ public class MainActivity extends Activity implements AppAdapter.TileListener {
 
     /** Dropdown menu under the Inputs pill: HDMI ports (with connection state), AV and Live TV. */
     private void showInputs() {
+        if (!inputSourceBroadcastAction.isEmpty()) {
+            Intent intent = new Intent(inputSourceBroadcastAction);
+            if (!inputSourceBroadcastPackage.isEmpty()) intent.setPackage(inputSourceBroadcastPackage);
+            try {
+                sendBroadcast(intent);
+            } catch (Exception e) {
+                Toast.makeText(this, R.string.not_available, Toast.LENGTH_SHORT).show();
+            }
+            return;
+        }
         View anchor = findViewById(R.id.btnInputs);
         View panel = getLayoutInflater().inflate(R.layout.popup_inputs, root, false);
         LinearLayout rows = panel.findViewById(R.id.rows);
@@ -1853,53 +2592,6 @@ public class MainActivity extends Activity implements AppAdapter.TileListener {
 
     // ---- launcher settings and module cards -------------------------------------------------------
 
-    /** Keep a normal Settings click for the TV; the launcher's choices live behind hold OK. */
-    private void showSettingsMenu() {
-        View anchor = findViewById(R.id.btnSettings);
-        View panel = getLayoutInflater().inflate(R.layout.popup_inputs, root, false);
-        LinearLayout rows = panel.findViewById(R.id.rows);
-        PopupWindow popup = glassPopup(panel, (int) (200 * density));
-        addSettingsMenuRow(rows, popup, R.string.launcher_settings, () -> startActivityForResult(
-                new Intent(this, LauncherSettingsActivity.class), LAUNCHER_SETTINGS_REQUEST));
-        if (moduleCards) addSettingsMenuRow(rows, popup, R.string.module_cards, this::showModuleCards);
-        addSettingsMenuRow(rows, popup, R.string.reorder, this::toggleReorder);
-        panel.measure(View.MeasureSpec.UNSPECIFIED, View.MeasureSpec.UNSPECIFIED);
-        popup.setWidth(Math.max((int) (200 * density), panel.getMeasuredWidth()));
-        // Hebrew puts Settings at the left of the header: grow the menu inward from it.
-        dropIn(popup, panel, anchor, getResources().getBoolean(R.bool.rtl_menu_bar)
-                ? Gravity.START : Gravity.END);
-        rows.getChildAt(0).requestFocus();
-    }
-
-    private void addSettingsMenuRow(LinearLayout rows, PopupWindow popup, int title, Runnable action) {
-        View row = getLayoutInflater().inflate(R.layout.item_input, rows, false);
-        row.findViewById(R.id.icon).setVisibility(View.GONE);
-        row.findViewById(R.id.dot).setVisibility(View.GONE);
-        row.findViewById(R.id.status).setVisibility(View.GONE);
-        ((TextView) row.findViewById(R.id.title)).setText(title);
-        row.setOnClickListener(v -> {
-            popup.dismiss();
-            action.run();
-        });
-        // The OK-up after opening the menu must not activate its first row.
-        final boolean[] pressed = {false};
-        row.setOnKeyListener((v, code, event) -> {
-            if (code != KeyEvent.KEYCODE_DPAD_CENTER && code != KeyEvent.KEYCODE_ENTER) return false;
-            if (event.getAction() == KeyEvent.ACTION_DOWN) {
-                if (event.getRepeatCount() == 0) pressed[0] = true;
-                return true;
-            }
-            boolean activate = pressed[0];
-            pressed[0] = false;
-            if (activate) {
-                popup.dismiss();
-                action.run();
-            }
-            return true;
-        });
-        rows.addView(row);
-    }
-
     /**
      * Asks about the next card that has no decision for its current signing key. One prompt at a
      * time, only over a laid out grid with window focus (not under a popup or another app), and
@@ -1984,7 +2676,7 @@ public class MainActivity extends Activity implements AppAdapter.TileListener {
         reloadTiles();
     }
 
-    /** Dropdown under the Settings pill (hold OK): every discovered card, its package and key; OK toggles Shown and Hidden. */
+    /** Module manager opened from launcher settings; OK toggles Shown and Hidden. */
     private void showModuleCards() {
         if (cards.isEmpty() || !CardFeature.working()) {
             Toast.makeText(this, R.string.no_module_cards, Toast.LENGTH_SHORT).show();

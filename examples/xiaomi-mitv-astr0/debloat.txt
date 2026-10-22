@@ -1,0 +1,21 @@
+# Xiaomi MiTV-ASTR0 (blueplanet), HyperOS OS2.0.5.0.RSTAATV, Android TV 11.
+# No CleanYourTV profile existed for this exact build; every package below was present and inspected
+# on the connected TV. Packages are disabled for user 0, never uninstalled.
+# Apply: TV_HOST=<TV IP> tools/disable.sh examples/xiaomi-mitv-astr0/debloat.txt
+# Undo:  TV_HOST=<TV IP> tools/restore.sh examples/xiaomi-mitv-astr0/debloat.txt com.mitv.tvhome
+
+# Xiaomi analytics
+com.miui.tv.analytics
+com.miui.analytics
+
+# Xiaomi home recommendations and Taobao advertising integration
+com.xm.webcontent
+com.duokan.videodaily
+com.mitv.shoplugin
+
+# Xiaomi TV Manager cleaner and firmware updater (updates disabled by request)
+com.xiaomi.mitv.tvmanager
+com.xiaomi.mitv.upgrade
+
+# Kept: the four dock apps, voice control, Xiaomi/MiPlay/Miracast services, TV player,
+# DroidLogic HDMI/AV/tuner inputs, Bluetooth/remote services, app store, and other video apps.

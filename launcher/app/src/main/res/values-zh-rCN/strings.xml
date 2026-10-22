@@ -1,6 +1,6 @@
 <?xml version="1.0" encoding="utf-8"?>
 <resources>
-    <string name="app_name">主屏幕</string>
+    <string name="app_name">CleanYourTV 桌面</string>
     <string name="inputs">输入源</string>
     <string name="wifi">无线网络</string>
     <string name="settings">设置</string>
@@ -8,6 +8,18 @@
     <string name="home_settings_help">选择原始桌面即可关闭简洁桌面的默认桌面状态；需要切回时选择简洁桌面。原始桌面必须仍处于启用状态；若安装脚本已停用它，请先用恢复脚本启用。电视还须提供系统桌面选择页。</string>
     <string name="launcher_settings">简洁桌面设置</string>
     <string name="columns_label">每行应用数量</string>
+    <string name="idle_timeout_value">无操作后淡出桌面：%1$s</string>
+    <string name="idle_timeout_title">无操作多久后淡出桌面</string>
+    <string name="idle_timeout_never">从不</string>
+    <string name="idle_timeout_seconds">%1$d 秒</string>
+    <plurals name="idle_timeout_minutes">
+        <item quantity="other">%1$d 分钟</item>
+    </plurals>
+    <string name="wallpaper_switch_value">壁纸切换：每 %1$s</string>
+    <string name="wallpaper_switch_title">壁纸切换时间</string>
+    <plurals name="wallpaper_switch_minutes">
+        <item quantity="other">%1$d 分钟</item>
+    </plurals>
     <string name="animations_state">动态效果：%1$s</string>
     <string name="advanced_effects">高级动态效果</string>
     <string name="advanced_effects_state">高级动态效果：%1$s</string>
@@ -56,4 +68,10 @@
         <item quantity="other">%1$d 个应用</item>
     </plurals>
     <string name="greeting_with_name">%1$s，%2$s</string>
+    <string name="wallpaper_theme_title">壁纸主题</string>
+    <string name="wallpaper_theme_value">壁纸主题：%1$s</string>
+    <string name="wallpaper_theme_local">本地图片 / 视频</string>
+    <string name="wallpaper_theme_unsplash">Unsplash 风景</string>
+    <string name="unsplash_key_missing">请先配置 Unsplash 访问密钥，再选择此主题。</string>
+    <string name="unsplash_load_failed">壁纸暂时无法加载，请检查网络并稍后重试。</string>
 </resources>

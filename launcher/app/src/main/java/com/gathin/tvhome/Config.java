@@ -31,6 +31,13 @@ final class Config {
     private static final String TAG = "TvHome.Config";
     static final String FILE_NAME = "config.json";
     static final String WALLPAPER_NAME = "wallpaper.jpg";
+    static final String WALLPAPER_VIDEO_NAME = "wallpaper.mp4";
+    static final String WALLPAPER_DIRECTORY_NAME = "wallpapers";
+    static final String WALLPAPER_SWITCH_INTERVAL_KEY = "wallpaper_switch_interval_minutes";
+    static final int WALLPAPER_SWITCH_INTERVAL_DEFAULT_MINUTES = 15;
+    static final String IDLE_TIMEOUT_KEY = "idle_timeout_seconds";
+    static final int IDLE_TIMEOUT_DEFAULT_SECONDS = 300;
+    static final String WALLPAPER_METADATA_NAME = "wallpaper.json";
     static final String SETTINGS_NAME = "launcher_settings";
     private static final String THEME_REVISION_NAME = "theme_revision";
     private static final String THEME_SIGNATURE_KEY = "theme_signature";
@@ -44,6 +51,8 @@ final class Config {
     final String sourcePanelService;
     final String sourcePanelAction;
     final String inputAction;
+    final String inputSourceBroadcastAction;
+    final String inputSourceBroadcastPackage;
     final int columns;
     final boolean animations;
     final boolean advancedEffects;
@@ -74,8 +83,8 @@ final class Config {
     final int[] settingsKeycodes;
     /** The Settings button opens the quick settings panel instead of the TV's Settings (settings_key_panel). */
     final boolean settingsKeyPanel;
-    /** Full-screen picture behind the launcher, or null for the plain colour. */
-    final File wallpaper;
+    /** Local images and videos found in the wallpaper folder, plus legacy theme wallpaper files. */
+    final List<WallpaperItem> wallpapers;
     /** Whether the overlay file was present and parsed. */
     final boolean overlayApplied;
     /** Festive skin from a theme (festival, festival_until, greeting, accent_color); {@link Festival#NONE} if none. */
@@ -83,10 +92,12 @@ final class Config {
 
     private Config(List<String> dockApps, boolean fillDock, List<String> hiddenApps, String liveTvPackage,
                    String liveTvAction, String sourcePanelService, String sourcePanelAction, String inputAction,
+                   String inputSourceBroadcastAction, String inputSourceBroadcastPackage,
                    int columns, int rowsBelowDock, boolean animations, boolean advancedEffects,
                    boolean shamsiDate, String greetingName, boolean moduleCards, boolean reducedMotion, boolean dockTitle, boolean dockRow, boolean reorderButton, String vpnApp,
                    boolean showHomeSettingsShortcut, boolean showStats, boolean appLibrary, int backgroundColor, int skyIntensity,
-                   int[] settingsKeycodes, boolean settingsKeyPanel, File wallpaper, boolean overlayApplied,
+                   int[] settingsKeycodes, boolean settingsKeyPanel, List<WallpaperItem> wallpapers,
+                   boolean overlayApplied,
                    Festival festival) {
         this.dockApps = Collections.unmodifiableList(dockApps);
         this.fillDock = fillDock;
@@ -96,6 +107,8 @@ final class Config {
         this.sourcePanelService = sourcePanelService;
         this.sourcePanelAction = sourcePanelAction;
         this.inputAction = inputAction;
+        this.inputSourceBroadcastAction = inputSourceBroadcastAction;
+        this.inputSourceBroadcastPackage = inputSourceBroadcastPackage;
         this.columns = columns;
         this.rowsBelowDock = rowsBelowDock;
         this.animations = animations;
@@ -115,7 +128,7 @@ final class Config {
         this.skyIntensity = skyIntensity;
         this.settingsKeycodes = settingsKeycodes;
         this.settingsKeyPanel = settingsKeyPanel;
-        this.wallpaper = wallpaper;
+        this.wallpapers = Collections.unmodifiableList(wallpapers);
         this.overlayApplied = overlayApplied;
         this.festival = festival;
     }
@@ -135,6 +148,8 @@ final class Config {
         String panelService = res.getString(R.string.source_panel_service).trim();
         String panelAction = res.getString(R.string.source_panel_action).trim();
         String inputAction = res.getString(R.string.input_action).trim();
+        String inputSourceBroadcastAction = res.getString(R.string.input_source_broadcast_action).trim();
+        String inputSourceBroadcastPackage = res.getString(R.string.input_source_broadcast_package).trim();
         int columns = res.getInteger(R.integer.columns);
         int rowsBelow = res.getInteger(R.integer.rows_below_dock);
         boolean animations = res.getBoolean(R.bool.animations);
@@ -169,6 +184,8 @@ final class Config {
             panelService = string(json, "source_panel_service", panelService);
             panelAction = string(json, "source_panel_action", panelAction);
             inputAction = string(json, "input_action", inputAction);
+            inputSourceBroadcastAction = string(json, "input_source_broadcast_action", inputSourceBroadcastAction);
+            inputSourceBroadcastPackage = string(json, "input_source_broadcast_package", inputSourceBroadcastPackage);
             columns = integer(json, "columns", columns, 1, 8);
             rowsBelow = integer(json, "rows_below_dock", rowsBelow, 0, 3);
             animations = bool(json, "animations", animations);
@@ -197,19 +214,84 @@ final class Config {
         if (chosenColumns >= 4 && chosenColumns <= 7) columns = chosenColumns;
         animations = choices.getBoolean("animations", animations);
         advancedEffects = choices.getBoolean("advanced_effects", advancedEffects);
-        File wallpaper = dir != null ? new File(dir, WALLPAPER_NAME) : null;
-        if (wallpaper != null && !(wallpaper.isFile() && wallpaper.length() > 0)) wallpaper = null;
+        List<WallpaperItem> wallpapers = loadWallpapers(dir);
         // A theme can also switch the wallpaper off while the file is still there.
-        if (json != null && json.has("wallpaper") && !bool(json, "wallpaper", true)) wallpaper = null;
+        if (json != null && json.has("wallpaper") && !bool(json, "wallpaper", true)) {
+            wallpapers.clear();
+        }
         // A festive skin comes only from a theme; config.xml has no festival.
         Festival festival = json == null ? Festival.NONE : Festival.parse(string(json, "festival", ""),
                 string(json, "festival_until", ""), string(json, "greeting", ""), string(json, "accent_color", ""));
 
         return new Config(dock, fillDock, hidden, liveTv, liveTvAction, panelService, panelAction, inputAction,
+                inputSourceBroadcastAction, inputSourceBroadcastPackage,
                 Math.max(1, columns), Math.max(0, rowsBelow), animations, advancedEffects,
                 shamsi, greetingName, moduleCards, reducedMotion, dockTitle, dockRow, reorderButton, vpn, homeSettings, showStats, library, background,
-                Math.max(0, Math.min(100, skyIntensity)), settingsKeycodes, settingsKeyPanel, wallpaper, applied,
+                Math.max(0, Math.min(100, skyIntensity)), settingsKeycodes, settingsKeyPanel, wallpapers, applied,
                 festival);
+    }
+
+    private static List<WallpaperItem> loadWallpapers(File dir) {
+        List<WallpaperItem> items = new ArrayList<>();
+        if (dir == null) return items;
+
+        File folder = new File(dir, WALLPAPER_DIRECTORY_NAME);
+        File[] files = folder.listFiles();
+        if (files != null) {
+            Arrays.sort(files, (left, right) -> left.getName().compareToIgnoreCase(right.getName()));
+            for (File file : files) addWallpaper(items, file, new File(file.getParentFile(), file.getName() + ".json"));
+        }
+
+        // Keep the original single-file format working until a playlist folder has media.
+        if (items.isEmpty()) {
+            File legacyVideo = new File(dir, WALLPAPER_VIDEO_NAME);
+            File legacyImage = new File(dir, WALLPAPER_NAME);
+            File metadata = new File(dir, WALLPAPER_METADATA_NAME);
+            addWallpaper(items, legacyVideo, legacyMetadata(legacyVideo, metadata));
+            addWallpaper(items, legacyImage, legacyMetadata(legacyImage, metadata));
+        }
+        return items;
+    }
+
+    private static File legacyMetadata(File file, File fallback) {
+        File sidecar = new File(file.getParentFile(), file.getName() + ".json");
+        return sidecar.isFile() ? sidecar : fallback;
+    }
+
+    private static void addWallpaper(List<WallpaperItem> items, File file, File metadataFile) {
+        if (!file.isFile() || file.length() == 0) return;
+        String name = file.getName().toLowerCase(java.util.Locale.ROOT);
+        boolean video = name.endsWith(".mp4") || name.endsWith(".m4v") || name.endsWith(".mkv")
+                || name.endsWith(".webm") || name.endsWith(".3gp") || name.endsWith(".mov");
+        boolean image = name.endsWith(".jpg") || name.endsWith(".jpeg") || name.endsWith(".png")
+                || name.endsWith(".webp");
+        if (!video && !image) return;
+        JSONObject metadata = read(metadataFile);
+        String locationZh = metadata == null ? "" : string(metadata, "location_zh", "");
+        String locationEn = metadata == null ? "" : string(metadata, "location_en", "");
+        items.add(new WallpaperItem(file, video, locationZh, locationEn));
+    }
+
+    static final class WallpaperItem {
+        final File file;
+        final boolean video;
+        final String locationZh;
+        final String locationEn;
+        final String sourceUrl;
+        final String photographer;
+
+        WallpaperItem(File file, boolean video, String locationZh, String locationEn) {
+            this(file, video, locationZh, locationEn, "", "");
+        }
+
+        WallpaperItem(File file, boolean video, String locationZh, String locationEn, String sourceUrl, String photographer) {
+            this.file = file;
+            this.video = video;
+            this.locationZh = locationZh;
+            this.locationEn = locationEn;
+            this.sourceUrl = sourceUrl;
+            this.photographer = photographer;
+        }
     }
 
     private static void syncThemeChoices(SharedPreferences choices, File dir, File config) {

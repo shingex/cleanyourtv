@@ -1,0 +1,14 @@
+{
+  "dock_apps": [
+    "com.baidu.netdisk.tv",
+    "com.xunlei.downloadprovider.hd",
+    "com.xiaodianshi.tv.yst",
+    "com.cibn.tv"
+  ],
+  "columns": 6,
+  "dock_row": false,
+  "rows_below_dock": 0,
+  "input_source_broadcast_action": "com.xiaomi.mitv.settings.INPUTSOURCE_POPUP",
+  "input_source_broadcast_package": "com.xiaomi.mitv.settings",
+  "wallpaper": true
+}

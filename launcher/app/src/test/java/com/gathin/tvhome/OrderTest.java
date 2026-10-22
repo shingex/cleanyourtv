@@ -12,7 +12,7 @@ import static org.junit.Assert.assertEquals;
 import static org.junit.Assert.assertNull;
 import static org.junit.Assert.assertTrue;
 
-/** Plain JVM tests for the saved tile order: file format, dock_apps reset and the sort step. */
+/** Plain JVM tests for the saved tile order: file format, theme changes and the sort step. */
 public class OrderTest {
 
     private static final List<String> DOCK = Arrays.asList("com.plexapp.android", "com.netflix.ninja");
@@ -52,10 +52,10 @@ public class OrderTest {
     }
 
     @Test
-    public void changedDockAppsDropTheSavedOrder() {
+    public void changedDockAppsPreserveTheSavedOrder() {
         Order o = new Order(Order.dockKey(DOCK), Arrays.asList("b/.B", "a/.A"));
-        assertTrue(Order.ranks(o, Arrays.asList("com.netflix.ninja", "com.plexapp.android")).isEmpty());
-        assertTrue(Order.ranks(o, Collections.singletonList("com.plexapp.android")).isEmpty());
+        assertEquals(Order.ranks(o, DOCK), Order.ranks(o, Arrays.asList("com.netflix.ninja", "com.plexapp.android")));
+        assertEquals(Order.ranks(o, DOCK), Order.ranks(o, Collections.singletonList("com.plexapp.android")));
         assertTrue(Order.ranks(null, DOCK).isEmpty());
     }
 

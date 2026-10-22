@@ -32,6 +32,20 @@
     <string name="home_settings_help">Select your original home to stop using CleanYourTV as Home, or CleanYourTV to switch back. The original launcher must be enabled and your TV must provide a home picker; use the restore script first if it was disabled.</string>
     <string name="launcher_settings">Launcher settings</string>
     <string name="columns_label">Apps per row</string>
+    <string name="idle_timeout_value">Fade out home after: %1$s</string>
+    <string name="idle_timeout_title">Fade out home after</string>
+    <string name="idle_timeout_never">Never</string>
+    <string name="idle_timeout_seconds">%1$d seconds</string>
+    <plurals name="idle_timeout_minutes">
+        <item quantity="one">%1$d minute</item>
+        <item quantity="other">%1$d minutes</item>
+    </plurals>
+    <string name="wallpaper_switch_value">Wallpaper rotation: every %1$s</string>
+    <string name="wallpaper_switch_title">Wallpaper switch time</string>
+    <plurals name="wallpaper_switch_minutes">
+        <item quantity="one">%1$d minute</item>
+        <item quantity="other">%1$d minutes</item>
+    </plurals>
     <string name="animations_state">Animations: %1$s</string>
     <string name="advanced_effects">Advanced effects</string>
     <string name="advanced_effects_state">Advanced effects: %1$s</string>
@@ -88,4 +102,10 @@
     </plurals>
     <!-- The greeting, then greeting_name: "Good morning, Mr. Trịnh". -->
     <string name="greeting_with_name">%1$s, %2$s</string>
+    <string name="wallpaper_theme_title">Wallpaper theme</string>
+    <string name="wallpaper_theme_value">Wallpaper theme: %1$s</string>
+    <string name="wallpaper_theme_local">Local pictures / videos</string>
+    <string name="wallpaper_theme_unsplash">Unsplash landscapes</string>
+    <string name="unsplash_key_missing">Configure the Unsplash access key before choosing this theme.</string>
+    <string name="unsplash_load_failed">Could not load wallpaper. Check the network and try again later.</string>
 </resources>
