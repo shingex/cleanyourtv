@@ -1,6 +1,6 @@
 # Themes
 
-A theme is a folder with a `config.json` and optional local wallpaper media, `wallpaper.json`, and a `wallpapers/` playlist folder. Wallpaper images and videos are ignored by Git and are not included in this repository; download or copy them into the theme folder before pushing it. Pushing one changes the
+A theme is a folder with a `config.json` and optional wallpaper media, `wallpaper.json`, and a `wallpapers/` playlist folder. Existing theme wallpapers remain part of the repository. The prepared Xiaomi TV demo videos are local assets and are ignored by Git. Pushing a theme changes the
 launcher's dock, layout and look on the TV without rebuilding the APK: the launcher reads
 `config.json` as an overlay over its built-in `config.xml` the next time it starts.
 Choices made in Launcher settings take priority until you choose Follow theme. Pushing a theme or
@@ -60,7 +60,7 @@ is ignored, and a file that doesn't parse is ignored as a whole, so a theme can 
 
 ## Wallpapers
 
-Put images and videos directly in `wallpapers/`. These media files are ignored by Git, so keep them locally and add them before deploying the theme. The launcher randomly selects a wallpaper at startup and on each scheduled switch, avoiding the previously selected file when multiple files exist. The previous selection is remembered across restarts. It centre-crops pictures and loops videos silently. Supported images are JPG, PNG and WebP; common Android video formats include MP4, M4V, MKV, WebM, 3GP and MOV. The root-level `wallpaper.mp4` and `wallpaper.jpg` are used only when the playlist folder has no supported media, so existing themes remain compatible. The theme tool uploads files from `wallpapers/` to `/sdcard/Android/data/com.gathin.tvhome/files/wallpapers/`; the media is not stored in the APK. Keep still images near 1920×1080 and reasonably compressed for TVs with limited memory. Pictures larger than the screen are sampled down; a picture that remains over 4K after sampling is skipped.
+Put images and videos directly in `wallpapers/`. The launcher randomly selects a wallpaper at startup and on each scheduled switch, avoiding the previously selected file when multiple files exist. The previous selection is remembered across restarts. It centre-crops pictures and loops videos silently. Supported images are JPG, PNG and WebP; common Android video formats include MP4, M4V, MKV, WebM, 3GP and MOV. The root-level `wallpaper.mp4` and `wallpaper.jpg` are used only when the playlist folder has no supported media, so existing themes remain compatible. The theme tool uploads files from `wallpapers/` to `/sdcard/Android/data/com.gathin.tvhome/files/wallpapers/`; the media is not stored in the APK. Keep still images near 1920×1080 and reasonably compressed for TVs with limited memory. Pictures larger than the screen are sampled down; a picture that remains over 4K after sampling is skipped.
 
 Choose the rotation interval in Launcher settings under **Wallpaper rotation**. It defaults to 15 minutes and offers 1, 5, 10, 15, 30 or 60 minutes. Each change fades the current media out, replaces it, then fades the next item in; only one video decoder runs at a time.
 

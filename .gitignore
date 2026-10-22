@@ -15,15 +15,6 @@ backup/
 launcher/hs_err_pid*.log
 launcher/replay_pid*.log
 
-# Wallpaper media are local theme assets, not repository content.
-themes/**/*.jpg
-themes/**/*.jpeg
-themes/**/*.png
-themes/**/*.webp
-themes/**/*.avif
-themes/**/*.mp4
-themes/**/*.m4v
-themes/**/*.mkv
-themes/**/*.webm
-themes/**/*.3gp
-themes/**/*.mov
+# Keep the newly prepared Xiaomi TV video wallpapers local.
+/themes/xiaomi-mitv-astr0/wallpaper.mp4
+/themes/xiaomi-mitv-astr0/wallpaper-source-4k.mp4
