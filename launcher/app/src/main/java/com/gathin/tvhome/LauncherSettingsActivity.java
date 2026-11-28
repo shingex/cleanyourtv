@@ -45,6 +45,12 @@ public final class LauncherSettingsActivity extends Activity {
         choices = getSharedPreferences(Config.SETTINGS_NAME, MODE_PRIVATE);
         Config config = Config.load(this);
         findViewById(R.id.tvSettingsChoice).setOnClickListener(v -> returnMenuAction(MENU_TV_SETTINGS));
+        View castRecovery = findViewById(R.id.castRecoveryChoice);
+        castRecovery.setVisibility(CastRecovery.available(this) ? View.VISIBLE : View.GONE);
+        castRecovery.setOnClickListener(v -> {
+            CastRecovery.start(this);
+            finish();
+        });
         View moduleChoice = findViewById(R.id.moduleCardsChoice);
         moduleChoice.setVisibility(config.moduleCards ? View.VISIBLE : View.GONE);
         moduleChoice.setOnClickListener(v -> returnMenuAction(MENU_MODULE_CARDS));

@@ -217,6 +217,13 @@ public class AppAdapter extends RecyclerView.Adapter<RecyclerView.ViewHolder> {
         Set<String> tvPackages = new HashSet<>();
         for (ResolveInfo ri : found) if (ri.activityInfo != null) tvPackages.add(ri.activityInfo.packageName);
         leanbackPackages = tvPackages;
+        // Xiaomi's store uses its own launcher category instead of Android TV's leanback category.
+        String storePackage = "com.xiaomi.mitv.appstore";
+        Intent storeIntent = new Intent(Intent.ACTION_MAIN)
+                .addCategory("android.intent.category.APPSTORE_LAUNCHER")
+                .setPackage(storePackage);
+        List<ResolveInfo> stores = pm.queryIntentActivities(storeIntent, 0);
+        if (!tvPackages.contains(storePackage)) found.addAll(stores);
         Set<String> added = LibraryApps.load(ctx);
         Set<String> removed = LibraryApps.loadRemoved(ctx);
         if (!added.isEmpty()) {
@@ -237,7 +244,7 @@ public class AppAdapter extends RecyclerView.Adapter<RecyclerView.ViewHolder> {
             if (ri.activityInfo == null) continue;
             String pkg = ri.activityInfo.packageName;
             if (pkg.equals(ctx.getPackageName()) || !ri.activityInfo.exported
-                    || !LibraryApps.visible(tvPackages.contains(pkg), hidden.contains(pkg), added.contains(pkg), removed.contains(pkg))) continue;
+                    || !LibraryApps.visible(tvPackages.contains(pkg) || pkg.equals(storePackage), hidden.contains(pkg), added.contains(pkg), removed.contains(pkg))) continue;
             ComponentName component = new ComponentName(pkg, ri.activityInfo.name);
             Cards.Card card = cardByPkg.get(pkg);
             if (card != null && !card.component.equals(component)) continue;   // the card stands in for this tile
@@ -307,20 +314,27 @@ public class AppAdapter extends RecyclerView.Adapter<RecyclerView.ViewHolder> {
         if ("com.tencent.qqmusictv".equals(pkg)) return R.drawable.logo_qq_music;
         if ("cn.miguvideo.migutv".equals(pkg)) return R.drawable.logo_migu_video;
         if ("tv.huan.aliyunpan".equals(pkg)) return R.drawable.logo_aliyun_drive;
+        if ("rocks.aston.hongguotv".equals(pkg)) return R.drawable.logo_hongguo;
         return 0;
     }
 
     /** Brand-matched card surfaces for the selected apps. */
     private Drawable cardBackgroundFor(String pkg, View card) {
         float density = ctx.getResources().getDisplayMetrics().density;
-        if ("com.tencent.qqmusictv".equals(pkg)) {
+        if ("com.tencent.qqmusictv".equals(pkg)
+                || "com.xiaomi.mitv.appstore".equals(pkg)) {
             GradientDrawable background = new GradientDrawable();
             background.setColor(Color.WHITE);
             background.setCornerRadius(cornerRadius(card.getLayoutParams().width, density));
             return background;
         }
         int[] colors;
-        if ("cn.miguvideo.migutv".equals(pkg)) {
+        if ("rocks.aston.hongguotv".equals(pkg)) {
+            GradientDrawable background = new GradientDrawable(GradientDrawable.Orientation.BL_TR,
+                    new int[]{0xFFFF5A0B, 0xFFFFAA4D, 0xFF5BDCC7});
+            background.setCornerRadius(cornerRadius(card.getLayoutParams().width, density));
+            return background;
+        } else if ("cn.miguvideo.migutv".equals(pkg)) {
             colors = new int[]{0xFF092B65, 0xFF075DCC, 0xFF512BA9};
         } else if ("tv.huan.aliyunpan".equals(pkg)) {
             colors = new int[]{0xFF282E8E, 0xFF4D58C8, 0xFF7842B9};
@@ -399,9 +413,10 @@ public class AppAdapter extends RecyclerView.Adapter<RecyclerView.ViewHolder> {
         h.card.setVisibility(View.VISIBLE);
         h.card.setFocusable(true);
         int brandLogo = brandLogoFor(e.pkg);
-        boolean logoOnly = brandLogo != 0;
+        boolean logoOnly = brandLogo != 0 || "com.xiaomi.mitv.appstore".equals(e.pkg)
+                || "rocks.aston.hongguotv".equals(e.pkg);
         h.name.setText(e.name);
-        h.name.setVisibility(logoOnly || (dockRow && position < dockSize) ? View.INVISIBLE : View.VISIBLE);
+        h.name.setVisibility(View.VISIBLE);
         boolean focused = h.card.isFocused();   // a rebind after reload() can hit the focused tile
         h.name.setAlpha(focused ? 1f : 0f);
         h.card.setScaleX(focused && animations ? focusScale() : 1f);
@@ -421,7 +436,7 @@ public class AppAdapter extends RecyclerView.Adapter<RecyclerView.ViewHolder> {
             h.icon.setLayoutParams(iconLp);
         }
         // Use extracted brand marks for the selected apps, and ignore square launcher icons mislabeled as TV banners.
-        if (brandLogo == 0 && e.banner != null && e.banner.getIntrinsicWidth() > e.banner.getIntrinsicHeight()) {
+        if (!logoOnly && e.banner != null && e.banner.getIntrinsicWidth() > e.banner.getIntrinsicHeight()) {
             h.banner.setImageDrawable(e.banner);
             h.banner.setVisibility(View.VISIBLE);
             h.icon.setVisibility(View.GONE);

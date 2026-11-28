@@ -1,0 +1,30 @@
+plugins {
+    id 'com.android.application'
+}
+
+android {
+    namespace 'com.gathin.tvhome.castrecovery'
+    compileSdk 34
+    defaultConfig {
+        applicationId providers.gradleProperty('launcherApplicationId').getOrElse('com.gathin.tvhome') + '.castrecovery'
+        minSdk 26
+        // Android 10+ allows legacy-target apps to toggle Wi-Fi. Keep this narrow helper separate
+        // so the launcher retains its current target SDK and platform behaviour.
+        targetSdk 28
+        versionCode 1
+        versionName '1.0'
+    }
+    buildTypes {
+        release {
+            signingConfig signingConfigs.debug
+        }
+    }
+    lint {
+        // Sideload-only compatibility helper; target 28 is required for its single Wi-Fi operation.
+        disable 'ExpiredTargetSdkVersion'
+    }
+    compileOptions {
+        sourceCompatibility JavaVersion.VERSION_17
+        targetCompatibility JavaVersion.VERSION_17
+    }
+}

@@ -27,6 +27,7 @@ import android.media.MediaPlayer;
 import android.media.tv.TvContract;
 import android.media.tv.TvInputInfo;
 import android.media.tv.TvInputManager;
+import android.media.tv.TvView;
 import android.net.ConnectivityManager;
 import android.net.Network;
 import android.net.NetworkCapabilities;
@@ -117,21 +118,32 @@ public class MainActivity extends Activity implements AppAdapter.TileListener {
     private FrameLayout root;
     private TextureView wallpaperVideoView;
     private File wallpaperVideoFile;
+    /** Owned exclusively by wallpaperPlayerHandler, including during asynchronous preparation. */
     private WallpaperPlayback wallpaperPlayback;
     private static HandlerThread wallpaperPlayerThread;
     private static Handler wallpaperMediaHandler;
     private Handler wallpaperPlayerHandler;
-    private boolean wallpaperPlayerStarting;
+    private boolean wallpaperPlayerRequested;
     private volatile long wallpaperVideoGeneration;
+    private boolean sourceHandoffPending;
+    private boolean sourceHandoffLostFocus;
+    private final Runnable resumeWallpaperVideo = () -> {
+        if (this.resumed && hasWindowFocus() && !sourceHandoffPending
+                && wallpaperVideoView != null && wallpaperVideoView.isAvailable()) {
+            startWallpaperVideo(wallpaperVideoView.getSurfaceTexture());
+        }
+    };
 
     private static final class WallpaperPlayback {
         final MediaPlayer player;
         final Surface surface;
+        final SurfaceTexture texture;
         private boolean released;
 
-        WallpaperPlayback(MediaPlayer player, Surface surface) {
+        WallpaperPlayback(MediaPlayer player, Surface surface, SurfaceTexture texture) {
             this.player = player;
             this.surface = surface;
+            this.texture = texture;
         }
 
         void release() {
@@ -276,18 +288,122 @@ public class MainActivity extends Activity implements AppAdapter.TileListener {
             handler.post(MainActivity.this::updateWifiLabel);
         }
     };
-    /** Shows the Inputs pill once the TV registers an input: at boot HDMI inputs can appear after Home is shown. */
+    private final XiaomiHdmiConnections hdmiConnections = new XiaomiHdmiConnections();
+    private TvView hdmiSignalMonitor;
+    private String hdmiSignalMonitorInput;
+    private boolean hdmiSignalWasUnavailable;
+
+    /** Shows late-registered inputs and handles new HDMI signals while Xiaomi Home is visible. */
     private final TvInputManager.TvInputCallback inputCallback = new TvInputManager.TvInputCallback() {
         @Override
         public void onInputAdded(String inputId) {
+            TvInputManager tim = (TvInputManager) getSystemService(TV_INPUT_SERVICE);
+            if (tim != null) {
+                int source = hdmiConnections.added(inputId, tim.getInputState(inputId),
+                        resumed && hasWindowFocus(), SystemClock.elapsedRealtime());
+                autoSwitchToSource(source);
+            }
+            handler.post(MainActivity.this::startHdmiSignalMonitor);
             updateInputsButton();
         }
 
         @Override
         public void onInputRemoved(String inputId) {
+            hdmiConnections.remove(inputId);
+            if (inputId.equals(hdmiSignalMonitorInput)) {
+                stopHdmiSignalMonitor();
+                handler.post(MainActivity.this::startHdmiSignalMonitor);
+            }
             updateInputsButton();
         }
+
+        @Override
+        public void onInputStateChanged(String inputId, int state) {
+            autoSwitchToSource(hdmiConnections.changed(inputId, state,
+                    resumed && hasWindowFocus(), SystemClock.elapsedRealtime()));
+            handler.post(MainActivity.this::startHdmiSignalMonitor);
+        }
     };
+    private void autoSwitchToSource(int source) {
+        if (source == 0 || !"com.xiaomi.mitv.settings".equals(inputSourceBroadcastPackage)
+                || Settings.System.getInt(getContentResolver(), "tvapp_one_touch_play", 0) != 1) return;
+        android.util.Log.i("TvHome", "New HDMI source detected: " + source);
+        handoffToSource(() -> startActivity(new Intent("com.xiaomi.mitv.tvplayer.EXTSRC_PLAY")
+                .setPackage("com.xiaomi.mitv.tvplayer")
+                .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+                .putExtra("input", source)));
+    }
+
+    /**
+     * HDMI cable state can stay connected while a console sleeps. A tiny TvView observes an
+     * unavailable -> available transition without pulling Home away on its initial tune.
+     */
+    private void startHdmiSignalMonitor() {
+        if (!resumed || !hasWindowFocus() || sourceHandoffPending || root == null
+                || !"com.xiaomi.mitv.settings".equals(inputSourceBroadcastPackage)
+                || Settings.System.getInt(getContentResolver(), "tvapp_one_touch_play", 0) != 1) {
+            stopHdmiSignalMonitor();
+            return;
+        }
+        TvInputManager tim = (TvInputManager) getSystemService(TV_INPUT_SERVICE);
+        if (tim == null) return;
+        String physicalInput = null;
+        String cecInput = null;
+        for (TvInputInfo info : tim.getTvInputList()) {
+            if (info.getType() != TvInputInfo.TYPE_HDMI || !info.isPassthroughInput()
+                    || tim.getInputState(info.getId()) != TvInputManager.INPUT_STATE_CONNECTED
+                    || XiaomiHdmiConnections.source(info.getId()) == 0) continue;
+            if (info.getId().contains("/HW")) physicalInput = info.getId();
+            else if (cecInput == null) cecInput = info.getId();
+        }
+        String inputId = physicalInput != null ? physicalInput : cecInput;
+        if (inputId == null) {
+            stopHdmiSignalMonitor();
+            return;
+        }
+        if (hdmiSignalMonitor != null && inputId.equals(hdmiSignalMonitorInput)) return;
+
+        stopHdmiSignalMonitor();
+        TvView monitor = new TvView(this);
+        monitor.setCallback(new TvView.TvInputCallback() {
+            @Override
+            public void onVideoAvailable(String activeInputId) {
+                if (!inputId.equals(activeInputId) || !hdmiSignalWasUnavailable) return;
+                hdmiSignalWasUnavailable = false;
+                autoSwitchToSource(XiaomiHdmiConnections.source(activeInputId));
+            }
+
+            @Override
+            public void onVideoUnavailable(String activeInputId, int reason) {
+                if (inputId.equals(activeInputId)) hdmiSignalWasUnavailable = true;
+            }
+        });
+        monitor.setStreamVolume(0f);
+        root.addView(monitor, 0, new FrameLayout.LayoutParams(1, 1,
+                Gravity.TOP | Gravity.START));
+        hdmiSignalMonitor = monitor;
+        hdmiSignalMonitorInput = inputId;
+        hdmiSignalWasUnavailable = false;
+        monitor.tune(inputId, TvContract.buildChannelUriForPassthroughInput(inputId));
+        // Keep the TV input session alive without compositing its protected sideband over the
+        // wallpaper. SurfaceView alpha is not honoured by this firmware.
+        monitor.setVisibility(View.INVISIBLE);
+        android.util.Log.i("TvHome", "Monitoring HDMI signal: " + inputId);
+    }
+
+    private void stopHdmiSignalMonitor() {
+        TvView monitor = hdmiSignalMonitor;
+        hdmiSignalMonitor = null;
+        hdmiSignalMonitorInput = null;
+        hdmiSignalWasUnavailable = false;
+        if (monitor == null) return;
+        monitor.setCallback(null);
+        monitor.reset();
+        if (monitor.getParent() instanceof ViewGroup) {
+            ((ViewGroup) monitor.getParent()).removeView(monitor);
+        }
+    }
+
     /** Listens for any VPN coming up or going down, even one this app's traffic is excluded from. */
     private final ConnectivityManager.NetworkCallback vpnCallback = new ConnectivityManager.NetworkCallback() {
         @Override
@@ -414,6 +530,7 @@ public class MainActivity extends Activity implements AppAdapter.TileListener {
         // The glow is one bitmap, so its alpha can be applied while drawing it. Otherwise every frame of
         // a fade renders it into a full-screen offscreen buffer first.
         ambient.forceHasOverlappingRendering(false);
+        updateAmbientVisibility();
         heroName = findViewById(R.id.heroName);
         // dock_title false: the name above the dock never shows; the glow still follows the dock.
         if (!cfg.dockTitle) heroName.setVisibility(View.GONE);
@@ -618,7 +735,8 @@ public class MainActivity extends Activity implements AppAdapter.TileListener {
                 focusTile(lastFocused % COLUMNS);
                 return true;
             }
-            int firstButton = btnInputs.getVisibility() == View.VISIBLE ? R.id.btnInputs : R.id.btnWifi;
+            int firstButton = btnInputs.getVisibility() == View.VISIBLE ? R.id.btnInputs
+                    : btnReorder.getVisibility() == View.VISIBLE ? R.id.btnReorder : R.id.btnSettings;
             int leftButton = rtlMenuBar ? R.id.btnSettings : firstButton;
             int rightButton = rtlMenuBar ? firstButton : R.id.btnSettings;
             if (keyCode == KeyEvent.KEYCODE_DPAD_LEFT) return v.getId() == leftButton;
@@ -650,7 +768,13 @@ public class MainActivity extends Activity implements AppAdapter.TileListener {
 
         ConnectivityManager cm = getSystemService(ConnectivityManager.class);
         TvInputManager tim = (TvInputManager) getSystemService(TV_INPUT_SERVICE);
-        if (tim != null) tim.registerCallback(inputCallback, handler);
+        if (tim != null) {
+            for (TvInputInfo info : tim.getTvInputList()) {
+                hdmiConnections.remember(info.getId(), tim.getInputState(info.getId()));
+            }
+            tim.registerCallback(inputCallback, handler);
+            handler.post(this::startHdmiSignalMonitor);
+        }
         if (cm != null) {
             cm.registerDefaultNetworkCallback(networkCallback);
             cm.registerNetworkCallback(new NetworkRequest.Builder()
@@ -772,6 +896,7 @@ public class MainActivity extends Activity implements AppAdapter.TileListener {
         wallpaperFadeIn = fadeIn;
         if (item.video) showWallpaperVideo(item.file, fadeIn);
         else showWallpaper(item.file, fadeIn);
+        updateAmbientVisibility();
     }
 
     private void showWallpaperVideo(File file, boolean fadeIn) {
@@ -782,6 +907,13 @@ public class MainActivity extends Activity implements AppAdapter.TileListener {
         video.setAlpha(fadeIn ? 0f : 1f);
         video.setOpaque(false);
         video.setFocusable(false);
+        if ("MiTV-ASTR0".equals(Build.MODEL)) {
+            // Xiaomi's player leaves a ~10 px bottom strip on a full-height 1080p texture.
+            // Crop that edge with a small uniform zoom, keeping the top edge in place.
+            video.setPivotY(0f);
+            video.setScaleX(1.01f);
+            video.setScaleY(1.01f);
+        }
         video.setImportantForAccessibility(View.IMPORTANT_FOR_ACCESSIBILITY_NO);
         video.setSurfaceTextureListener(new TextureView.SurfaceTextureListener() {
             @Override
@@ -795,7 +927,15 @@ public class MainActivity extends Activity implements AppAdapter.TileListener {
             @Override
             public boolean onSurfaceTextureDestroyed(SurfaceTexture surface) {
                 if (video == wallpaperVideoView) releaseWallpaperVideo();
-                return true;
+                wallpaperPlayerHandler.post(() -> {
+                    if (wallpaperPlayback != null && wallpaperPlayback.texture == surface) {
+                        releaseWallpaperPlayback(wallpaperPlayback);
+                    }
+                    surface.release();
+                });
+                // The player must detach before its texture is destroyed, also when a wallpaper
+                // rotation has already replaced wallpaperVideoView with another view.
+                return false;
             }
 
             @Override
@@ -810,22 +950,27 @@ public class MainActivity extends Activity implements AppAdapter.TileListener {
         TextureView video = wallpaperVideoView;
         File file = wallpaperVideoFile;
         Handler playerHandler = wallpaperPlayerHandler;
-        if (!resumed || wallpaperPlayback != null || wallpaperPlayerStarting || file == null || video == null
+        if (!resumed || !hasWindowFocus() || sourceHandoffPending || wallpaperPlayerRequested
+                || file == null || video == null
                 || video.getVisibility() != View.VISIBLE || playerHandler == null) return;
-        wallpaperPlayerStarting = true;
+        wallpaperPlayerRequested = true;
         long generation = ++wallpaperVideoGeneration;
         boolean fadeIn = wallpaperFadeIn;
         playerHandler.post(() -> {
+            if (generation != wallpaperVideoGeneration) return;
             MediaPlayer player = new MediaPlayer();
             Surface surface = new Surface(texture);
-            WallpaperPlayback playback = new WallpaperPlayback(player, surface);
+            WallpaperPlayback playback = new WallpaperPlayback(player, surface, texture);
+            // Publish on the same queue that releases it. onPause/source handoff can run before
+            // a main-thread callback, and must still be able to release this preparing decoder.
+            wallpaperPlayback = playback;
             try {
                 player.setDataSource(file.getAbsolutePath());
                 player.setSurface(surface);
                 player.setVolume(0f, 0f);
                 player.setOnPreparedListener(mp -> {
                     if (generation != wallpaperVideoGeneration) {
-                        playback.release();
+                        releaseWallpaperPlayback(playback);
                         return;
                     }
                     mp.setLooping(true);
@@ -840,28 +985,26 @@ public class MainActivity extends Activity implements AppAdapter.TileListener {
                         handler.post(() -> failWallpaperVideo(generation,
                                 new IOException("MediaPlayer error " + what + "/" + extra)));
                     } else {
-                        playback.release();
+                        releaseWallpaperPlayback(playback);
                     }
                     return true;
                 });
                 if (generation != wallpaperVideoGeneration) {
-                    playback.release();
+                    releaseWallpaperPlayback(playback);
                     return;
                 }
-                handler.post(() -> {
-                    if (generation != wallpaperVideoGeneration || video != wallpaperVideoView || isDestroyed()) {
-                        playerHandler.post(playback::release);
-                        return;
-                    }
-                    wallpaperPlayback = playback;
-                    wallpaperPlayerStarting = false;
-                });
                 player.prepareAsync();
             } catch (IOException | IllegalArgumentException | IllegalStateException e) {
-                playback.release();
+                releaseWallpaperPlayback(playback);
                 handler.post(() -> failWallpaperVideo(generation, e));
             }
         });
+    }
+
+    /** Called only on the media queue. A late callback must not clear a newer player's slot. */
+    private void releaseWallpaperPlayback(WallpaperPlayback playback) {
+        if (wallpaperPlayback == playback) wallpaperPlayback = null;
+        playback.release();
     }
 
     private void failWallpaperVideo(long generation, Exception error) {
@@ -869,6 +1012,7 @@ public class MainActivity extends Activity implements AppAdapter.TileListener {
         android.util.Log.w("TvHome", "Could not play wallpaper video", error);
         releaseWallpaperVideo();
         if (wallpaperVideoView != null) wallpaperVideoView.setVisibility(View.GONE);
+        updateAmbientVisibility();
         wallpaperLocationOverlay.setVisibility(View.GONE);
         wallpaperHeaderShade.setVisibility(View.GONE);
     }
@@ -877,15 +1021,22 @@ public class MainActivity extends Activity implements AppAdapter.TileListener {
         releaseWallpaperVideo(null);
     }
 
+    private void scheduleWallpaperVideoResume() {
+        handler.removeCallbacks(resumeWallpaperVideo);
+        if (!resumed || sourceHandoffPending) return;
+        // Xiaomi's source popup can briefly return focus before the source Activity resumes.
+        // Wait for that transition to settle instead of allocating another decoder mid-switch.
+        handler.postDelayed(resumeWallpaperVideo, 300L);
+    }
+
     private void releaseWallpaperVideo(Runnable afterRelease) {
         wallpaperVideoGeneration++;
-        wallpaperPlayerStarting = false;
-        WallpaperPlayback playback = wallpaperPlayback;
-        wallpaperPlayback = null;
+        wallpaperPlayerRequested = false;
         Handler playerHandler = wallpaperPlayerHandler;
         if (playerHandler == null) return;
         playerHandler.post(() -> {
-            if (playback != null) playback.release();
+            WallpaperPlayback playback = wallpaperPlayback;
+            if (playback != null) releaseWallpaperPlayback(playback);
             if (afterRelease != null) {
                 handler.post(() -> {
                     if (!isFinishing() && !isDestroyed()) afterRelease.run();
@@ -942,7 +1093,7 @@ public class MainActivity extends Activity implements AppAdapter.TileListener {
 
     private void scheduleWallpaperSwitch() {
         handler.removeCallbacks(wallpaperSwitchTask);
-        if (!resumed || (unsplashWallpapers == null && wallpaperItems.size() < 2)) return;
+        if (!resumed || sourceHandoffPending || (unsplashWallpapers == null && wallpaperItems.size() < 2)) return;
         int minutes = getSharedPreferences(Config.SETTINGS_NAME, MODE_PRIVATE).getInt(
                 Config.WALLPAPER_SWITCH_INTERVAL_KEY, Config.WALLPAPER_SWITCH_INTERVAL_DEFAULT_MINUTES);
         handler.postDelayed(wallpaperSwitchTask, Math.max(1, minutes) * 60_000L);
@@ -953,30 +1104,26 @@ public class MainActivity extends Activity implements AppAdapter.TileListener {
             requestUnsplashWallpaper();
             return;
         }
-        if (!resumed || wallpaperItems.size() < 2 || wallpaperLayer == null) return;
+        if (!resumed || sourceHandoffPending || wallpaperItems.size() < 2 || wallpaperLayer == null) return;
         int next = randomLocalWallpaperIndex();
         View outgoing = wallpaperLayer;
         outgoing.animate().cancel();
-        outgoing.animate().alpha(0f).setDuration(520L).withEndAction(() -> {
-            if (!resumed) {
-                outgoing.setAlpha(1f);
-                return;
-            }
-            if (outgoing == wallpaperVideoView) {
-                wallpaperVideoView = null;
-                wallpaperVideoFile = null;
-                root.removeView(outgoing);
-                wallpaperLayer = null;
-                releaseWallpaperVideo(() -> {
-                    showLocalWallpaper(next, true);
-                    scheduleWallpaperSwitch();
-                });
-                return;
-            }
-            clearWallpaperLayer();
-            showLocalWallpaper(next, true);
-            scheduleWallpaperSwitch();
-        }).start();
+        Runnable fadeAndReplace = () -> {
+            if (!resumed || sourceHandoffPending || wallpaperLayer != outgoing) return;
+            outgoing.animate().alpha(0f).setDuration(520L).withEndAction(() -> {
+                if (!resumed || sourceHandoffPending || wallpaperLayer != outgoing) {
+                    outgoing.setAlpha(1f);
+                    return;
+                }
+                clearWallpaperLayer();
+                showLocalWallpaper(next, true);
+                scheduleWallpaperSwitch();
+            }).start();
+        };
+        // Keep the texture attached AND visible until Xiaomi's decoder disconnects.
+        // Hiding/removing it first can block release() while no surface consumes its frames.
+        if (outgoing == wallpaperVideoView) releaseWallpaperVideo(fadeAndReplace);
+        else fadeAndReplace.run();
     }
 
     private void requestUnsplashWallpaper() {
@@ -1031,9 +1178,7 @@ public class MainActivity extends Activity implements AppAdapter.TileListener {
         resumed = true;
         if (unsplashWallpapers != null && unsplashWallpaper == null) requestUnsplashWallpaper();
         scheduleWallpaperSwitch();
-        if (wallpaperVideoView != null && wallpaperVideoView.isAvailable()) {
-            startWallpaperVideo(wallpaperVideoView.getSurfaceTexture());
-        }
+        scheduleWallpaperVideoResume();
         // A festival that started or ended while Home was in the background: rebuild with or without it.
         if (festive != festival.active(LocalDate.now())) {
             recreate();
@@ -1176,6 +1321,10 @@ public class MainActivity extends Activity implements AppAdapter.TileListener {
     protected void onPause() {
         super.onPause();
         resumed = false;
+        sourceHandoffPending = false;
+        sourceHandoffLostFocus = false;
+        stopHdmiSignalMonitor();
+        handler.removeCallbacks(resumeWallpaperVideo);
         handler.removeCallbacks(wallpaperSwitchTask);
         if (wallpaperLayer != null) {
             wallpaperLayer.animate().cancel();
@@ -1418,7 +1567,12 @@ public class MainActivity extends Activity implements AppAdapter.TileListener {
     @Override
     public void onWindowFocusChanged(boolean hasFocus) {
         super.onWindowFocusChanged(hasFocus);
+        handler.removeCallbacks(resumeWallpaperVideo);
+        if (!hasFocus && sourceHandoffPending) sourceHandoffLostFocus = true;
         if (hasFocus) {
+            if (sourceHandoffPending && sourceHandoffLostFocus) finishSourceHandoff();
+            else scheduleWallpaperVideoResume();
+            startHdmiSignalMonitor();
             runPendingSettingsAction();
             if (libraryFocusPending && appLibrary == null) focusLibrary();
             showCardPrompt();
@@ -1431,6 +1585,8 @@ public class MainActivity extends Activity implements AppAdapter.TileListener {
                 .unregisterOnSharedPreferenceChangeListener(layoutChoicesListener);
         if (unsplashWallpapers != null) unsplashWallpapers.close();
         handler.removeCallbacks(wallpaperSwitchTask);
+        handler.removeCallbacks(resumeWallpaperVideo);
+        stopHdmiSignalMonitor();
         releaseWallpaperVideo();
         super.onDestroy();
         ConnectivityManager cm = getSystemService(ConnectivityManager.class);
@@ -1449,15 +1605,18 @@ public class MainActivity extends Activity implements AppAdapter.TileListener {
      * nothing even on Home.
      */
     private boolean handleSettingsKey(KeyEvent event) {
+        boolean settingsKey = event.getKeyCode() == KeyEvent.KEYCODE_SETTINGS;
         for (int code : settingsKeycodes) {
-            if (event.getKeyCode() != code) continue;
-            if (event.getAction() == KeyEvent.ACTION_UP && !event.isCanceled()) {
-                if (settingsKeyPanel) openLauncherSettingsMenu();
-                else open(systemIntent(Settings.ACTION_SETTINGS));
-            }
-            return true;
+            if (event.getKeyCode() == code) settingsKey = true;
         }
-        return false;
+        if (!settingsKey) return false;
+        // Xiaomi marks delivered MENU events as canceled. Open on the first press instead
+        // of discarding the release; repeats and key-up are consumed without opening twice.
+        if (event.getAction() == KeyEvent.ACTION_DOWN && event.getRepeatCount() == 0) {
+            if (settingsKeyPanel) openLauncherSettingsMenu();
+            else open(systemIntent(Settings.ACTION_SETTINGS));
+        }
+        return true;
     }
 
     // ---- reorder ---------------------------------------------------------------------------------
@@ -1790,6 +1949,18 @@ public class MainActivity extends Activity implements AppAdapter.TileListener {
         }
     }
 
+    /** The app-coloured backdrop belongs only to the plain desktop, never over wallpaper. */
+    private void updateAmbientVisibility() {
+        // Wallpapers are loaded before the ambient view is bound during onCreate.
+        if (ambient == null) return;
+        boolean hasWallpaper = wallpaperLayer != null && wallpaperLayer.getVisibility() == View.VISIBLE;
+        if (hasWallpaper) {
+            stopAmbientAnimation();
+            ambient.animate().cancel();
+        }
+        ambient.setVisibility(hasWallpaper ? View.GONE : View.VISIBLE);
+    }
+
     /**
      * The glow used to be a full-screen radial GradientDrawable. On Android 10 that drawable is
      * drawn on the CPU, so fading it for half a second redrew 1920×1080 every frame and the
@@ -1798,6 +1969,7 @@ public class MainActivity extends Activity implements AppAdapter.TileListener {
      * so changing apps neither repaints it on the CPU (about 11 ms) nor uploads it again.
      */
     private void setAmbient(int color) {
+        if (ambient.getVisibility() != View.VISIBLE) return;
         if (color == ambientColor && ambient.getBackground() != null) return;
         ambientColor = color;
         BitmapDrawable glow = (BitmapDrawable) ambient.getBackground();
@@ -2109,7 +2281,7 @@ public class MainActivity extends Activity implements AppAdapter.TileListener {
     }
 
     @Override public void onLibraryUp() {
-        if (adapter.appCount() == 0) { btnWifi.requestFocus(); return; }
+        if (adapter.appCount() == 0) { findViewById(R.id.btnSettings).requestFocus(); return; }
         int lastRow = ((adapter.appCount() - 1) / COLUMNS) * COLUMNS;
         focusTile(Math.min(lastRow + lastFocused % COLUMNS, adapter.appCount() - 1));
     }
@@ -2165,7 +2337,7 @@ public class MainActivity extends Activity implements AppAdapter.TileListener {
         cancelPendingFocusScroll();
         if (adapter.appCount() == 0) {
             if (adapter.isLibraryAt(0)) focusLibrary();
-            else btnWifi.requestFocus();
+            else findViewById(R.id.btnSettings).requestFocus();
             return;
         }
         final int pos = adapter.focusablePosition(Math.max(0, Math.min(position, adapter.appCount() - 1)));
@@ -2432,16 +2604,49 @@ public class MainActivity extends Activity implements AppAdapter.TileListener {
         open(new Intent(inputAction).setDataAndType(uri, "vnd.android.cursor.item/channel"));
     }
 
+    /** Release the wallpaper decoder before handing the video pipeline to the TV's source UI. */
+    private void handoffToSource(Runnable launch) {
+        if (sourceHandoffPending) return;
+        sourceHandoffPending = true;
+        sourceHandoffLostFocus = false;
+        stopHdmiSignalMonitor();
+        handler.removeCallbacks(resumeWallpaperVideo);
+        handler.removeCallbacks(wallpaperSwitchTask);
+        if (wallpaperLayer != null) {
+            wallpaperLayer.animate().cancel();
+            wallpaperLayer.setAlpha(1f);
+        }
+        long handoffGeneration = wallpaperVideoGeneration + 1;
+        releaseWallpaperVideo(() -> {
+            if (handoffGeneration != wallpaperVideoGeneration || !sourceHandoffPending) return;
+            if (!resumed || !hasWindowFocus()) {
+                finishSourceHandoff();
+                return;
+            }
+            try {
+                launch.run();
+            } catch (ActivityNotFoundException | SecurityException e) {
+                android.util.Log.w("TvHome", "Could not open TV source", e);
+                finishSourceHandoff();
+                Toast.makeText(this, R.string.not_available, Toast.LENGTH_SHORT).show();
+            }
+        });
+    }
+
+    private void finishSourceHandoff() {
+        sourceHandoffPending = false;
+        sourceHandoffLostFocus = false;
+        scheduleWallpaperVideoResume();
+        scheduleWallpaperSwitch();
+        handler.post(this::startHdmiSignalMonitor);
+    }
+
     /** Dropdown menu under the Inputs pill: HDMI ports (with connection state), AV and Live TV. */
     private void showInputs() {
         if (!inputSourceBroadcastAction.isEmpty()) {
             Intent intent = new Intent(inputSourceBroadcastAction);
             if (!inputSourceBroadcastPackage.isEmpty()) intent.setPackage(inputSourceBroadcastPackage);
-            try {
-                sendBroadcast(intent);
-            } catch (Exception e) {
-                Toast.makeText(this, R.string.not_available, Toast.LENGTH_SHORT).show();
-            }
+            handoffToSource(() -> sendBroadcast(intent));
             return;
         }
         View anchor = findViewById(R.id.btnInputs);

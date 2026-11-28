@@ -43,10 +43,10 @@
             android:text="@string/tv_settings" />
 
         <TextView
-            android:id="@+id/moduleCardsChoice"
+            android:id="@+id/castRecoveryChoice"
             style="@style/SettingsRow"
             android:layout_marginTop="4dp"
-            android:text="@string/module_cards" />
+            android:text="@string/cast_recovery" />
 
         <TextView
             android:id="@+id/reorderChoice"
@@ -101,30 +101,10 @@
             android:layout_marginTop="4dp" />
 
         <TextView
-            android:layout_width="match_parent"
-            android:layout_height="wrap_content"
-            android:layout_marginTop="8dp"
-            android:text="@string/advanced_effects_warning"
-            android:textColor="#FFACB8C1"
-            android:textSize="11sp"
-            android:paddingStart="8dp"
-            android:paddingEnd="8dp" />
-
-        <TextView
             android:id="@+id/followThemeChoice"
             style="@style/SettingsRow"
             android:layout_marginTop="4dp"
             android:text="@string/follow_theme" />
-
-        <TextView
-            android:layout_width="match_parent"
-            android:layout_height="wrap_content"
-            android:layout_marginTop="7dp"
-            android:text="@string/follow_theme_hint"
-            android:textColor="#FFACB8C1"
-            android:textSize="11sp"
-            android:paddingStart="8dp"
-            android:paddingEnd="8dp" />
 
         <TextView
             android:id="@+id/defaultHomeChoice"
@@ -141,6 +121,12 @@
             android:textSize="11sp"
             android:paddingStart="8dp"
             android:paddingEnd="8dp" />
+
+        <TextView
+            android:id="@+id/moduleCardsChoice"
+            style="@style/SettingsRow"
+            android:layout_marginTop="14dp"
+            android:text="@string/module_cards" />
 
     </LinearLayout>
     </ScrollView>

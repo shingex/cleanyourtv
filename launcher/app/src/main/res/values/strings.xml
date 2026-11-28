@@ -1,5 +1,11 @@
 <?xml version="1.0" encoding="utf-8"?>
 <resources>
+    <string name="cast_recovery">Restore casting</string>
+    <string name="cast_recovery_started">Reconnecting Wi-Fi. Please wait…</string>
+    <string name="cast_recovery_done">Wi-Fi reconnected. Search for the TV again on your phone.</string>
+    <string name="cast_recovery_timeout">Wi-Fi is on. If it has not reconnected, check network settings.</string>
+    <string name="cast_recovery_wifi_required">Connect the TV to Wi-Fi first.</string>
+    <string name="cast_recovery_failed">Could not reconnect Wi-Fi. Please check network settings.</string>
     <string name="app_name">Home</string>
     <string name="inputs">Inputs</string>
     <string name="wifi">Wi-Fi</string>

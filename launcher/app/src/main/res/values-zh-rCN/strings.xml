@@ -1,5 +1,11 @@
 <?xml version="1.0" encoding="utf-8"?>
 <resources>
+    <string name="cast_recovery">恢复投屏</string>
+    <string name="cast_recovery_started">正在重新连接 Wi-Fi，请稍候…</string>
+    <string name="cast_recovery_done">Wi-Fi 已重新连接，请在手机上重新搜索电视。</string>
+    <string name="cast_recovery_timeout">Wi-Fi 已开启，若仍未联网请检查网络设置。</string>
+    <string name="cast_recovery_wifi_required">请先将电视连接到 Wi-Fi。</string>
+    <string name="cast_recovery_failed">无法重新连接 Wi-Fi，请检查网络设置。</string>
     <string name="app_name">CleanYourTV 桌面</string>
     <string name="inputs">输入源</string>
     <string name="wifi">无线网络</string>

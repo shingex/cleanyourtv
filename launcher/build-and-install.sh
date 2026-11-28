@@ -12,7 +12,9 @@ export PATH="$JAVA_HOME/bin:$PATH"
 [ -f local.properties ] || echo "sdk.dir=$ANDROID_HOME" > local.properties
 PKG=${TV_PACKAGE:-com.gathin.tvhome}
 MAIN_COMPONENT=$PKG/com.gathin.tvhome.MainActivity
-./gradlew assembleRelease "-PlauncherApplicationId=$PKG" -q --console=plain
+BUILD_TASKS=(:app:assembleRelease)
+if [ "${CAST_RECOVERY_HELPER:-0}" = 1 ]; then BUILD_TASKS+=(:cast-recovery:assembleRelease); fi
+./gradlew "${BUILD_TASKS[@]}" "-PlauncherApplicationId=$PKG" -q --console=plain
 TOOLS="$(cd ../tools && pwd)"   # absolute, so the venv's Python doesn't warn about "../" in its prefix
 PY=$TOOLS/venv/bin/python
 [ -x "$PY" ] || PY=$TOOLS/venv/Scripts/python.exe
@@ -72,6 +74,18 @@ case "$OUT" in
   *Success*) ;;
   *) echo "ERROR: pm install failed; the stock launcher was left untouched." >&2; exit 1 ;;
 esac
+
+# Optional local Wi-Fi recovery companion (tested on Xiaomi Android 11). It shares the launcher's
+# signing key; unrelated apps cannot invoke it. No automatic wake/menu-open reconnect is enabled.
+if [ "${CAST_RECOVERY_HELPER:-0}" = 1 ]; then
+  "$PY" -I ../tools/b64push.py cast-recovery/build/outputs/apk/release/cast-recovery-release.apk /data/local/tmp/cast-recovery.apk
+  HELPER_OUT=$("$PY" -I ../tools/tv.py 'pm install -r /data/local/tmp/cast-recovery.apk; rm -f /data/local/tmp/cast-recovery.apk')
+  echo "$HELPER_OUT"
+  case "$HELPER_OUT" in
+    *Success*) ;;
+    *) echo "ERROR: casting recovery helper installation failed." >&2; exit 1 ;;
+  esac
+fi
 # Start the launcher on its own, before the stock Home is touched. In the batch below a start that
 # fails only prints an "Error:" line, and the stock launcher would be disabled anyway, leaving the TV
 # with no usable Home (#239). "Status: ok" from `am start -W` means the activity really came up;

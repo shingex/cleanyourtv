@@ -1,0 +1,5 @@
+<resources>
+    <string name="app_name">投屏恢复辅助</string>
+    <string name="recovering">正在恢复投屏…</string>
+    <string name="reconnecting">正在重新连接 Wi-Fi，请稍候。</string>
+</resources>

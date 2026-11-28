@@ -19,6 +19,52 @@ Cloud Drive, Yunshiting Xiaodianying, and Kumiao come first, followed by the rem
 The Inputs pill opens Xiaomi's native source picker; this firmware exposes HDMI/AV input
 services but does not resolve the standard Android passthrough intents.
 
+On this firmware, CEC Active Source messages were received from a PS5 while the third-party
+desktop remained visible. Reinitializing CEC did not complete the switch. As a compatibility path,
+the desktop watches the two physical HDMI inputs for a disconnected/connecting → connected
+transition and opens Xiaomi's native source player (HDMI 1 = source 23, HDMI 2 = source 24).
+This runs only while the desktop has focus and the TV's `tvapp_one_touch_play` setting is enabled.
+Existing connections at launch and connections established in another app do not switch away
+from Home. On the current firmware an HDMI device can appear only as a CEC child input such as
+`Hdmi1InputService/HDMI100004` while the physical input still reports disconnected; those child
+inputs are mapped to the same HDMI source. Physical and CEC notifications for one source are
+coalesced for two seconds so a single connection attempt opens the source player only once.
+Some consoles keep the HDMI connection reported as connected while asleep, so the desktop also
+keeps a one-pixel TvView on the connected input while Home has focus. It switches only after that
+input reports unavailable and then available again; tuning an already-active source does not pull
+the user away from Home. The TvView is made invisible after tuning because this firmware otherwise
+keeps its protected SurfaceView active over video wallpapers, which can leave the next rotated
+wallpaper black.
+This handles new HDMI signals on the desktop; it does not replace system-wide CEC routing, and
+the underlying firmware failure is not established.
+
+Validation on 2026-10-23: release build, Lint and all 99 unit tests passed; the release APK was
+installed over `com.ts.launcher`. The user confirmed that waking the PS5 from standby while
+CleanYourTV was visible now switches automatically to HDMI 1. HDMI 2 and returning HOME with
+the PS5 still on remain separate manual checks.
+
+### Video wallpaper handoff to HDMI (2026-10-27)
+
+The user reported intermittent failures when selecting an already-running PS5 from the native
+source menu, followed by desktop stutter. On the old APK, `dumpsys media.player` confirmed that
+the desktop's looping video player was still present while the native source popup was visible.
+This establishes overlapping resource use; it does not by itself prove the cause of every failed
+HDMI handshake.
+
+The desktop now releases its wallpaper player before opening the source popup or starting an
+automatic HDMI switch. Creation, ownership and release of preparing players all stay on the media
+queue, and each texture is released after its player detaches. Wallpaper rotation pauses during
+the source handoff. On return, video resumes after focus has remained on Home for 300 ms, so the
+brief focus return between closing the popup and starting the TV player does not allocate another
+decoder. Opening/canceling the menu keeps the current wallpaper selection.
+
+The release build, Lint and all 99 JVM tests passed. After installation, three real-TV menu →
+HDMI 1 → HOME cycles each established the HDMI 1 input session, showed no desktop media player
+while the menu was open, and restored exactly one on Home. Canceling the menu also restored one
+player. The user then repeated the menu → HDMI 1 → Home sequence with the remote and confirmed
+that switching and returning were both normal. For later regressions, repeat this sequence and
+include a quick menu cancellation and reopen.
+
 This firmware filters third-party HOME apps by package name. The original `com.gathin.tvhome`
 installs and opens, but HOME can resolve to Xiaomi `FallbackHome` even after setting the default.
 The TV's own `MitvConfigParser` boot log lists `com.ts.launcher=511`; flag `0x4` is
@@ -97,6 +143,25 @@ the `wallpapers/` folder has no supported media. See
   background space above it.
 - Open Inputs and select the connected HDMI source, then try AV and TV only if those sources are in
   use. The Xiaomi source picker was verified to show HDMI 1, HDMI 2, TV, AV, and DTMB.
+- With instant play enabled, put the PS5 into standby, return to CleanYourTV, then wake the PS5 with
+  its controller: HDMI 1 should open automatically. Press HOME with the PS5 still on: the desktop
+  should stay visible. Repeat on HDMI 2 if available. Verify these on the real TV after installation.
 - Check Settings, voice control, casting/mirroring, and the USB audio connection.
 - When finished, turn off USB and network debugging on the TV and revoke this computer's debugging
   authorization. A USB-powered audio device may briefly lose power while debugging or rebooting.
+
+### Remote settings menu
+
+The Xiaomi Bluetooth remote's `/vendor/usr/keylayout/Vendor_2717_Product_32b8.kl`
+maps Linux key 127 to Android `MENU` (keycode 82). This profile sets
+`settings_key_keycodes: [82]` and `settings_key_panel: true` so this button opens
+the launcher's frosted settings menu. Standard `KEYCODE_SETTINGS` is also supported.
+This binding is handled only by the desktop Activity. Leave
+`com.ts.launcher/com.gathin.tvhome.HomeKeyService` disabled: other apps retain
+their own Settings/Menu-key behavior. The Xiaomi voice-assistant accessibility
+service remains enabled independently.
+
+MENU opens the desktop settings on the initial key-down (`repeatCount == 0`).
+Xiaomi can deliver MENU with `FLAG_CANCELED`, so waiting for an uncanceled key-up
+silently ignores the button. Repeats and key-up are consumed without reopening;
+the handling stays inside the desktop Activity and needs no accessibility service.

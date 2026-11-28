@@ -10,5 +10,9 @@
   "rows_below_dock": 0,
   "input_source_broadcast_action": "com.xiaomi.mitv.settings.INPUTSOURCE_POPUP",
   "input_source_broadcast_package": "com.xiaomi.mitv.settings",
-  "wallpaper": true
+  "wallpaper": true,
+  "settings_key_keycodes": [
+    82
+  ],
+  "settings_key_panel": true
 }

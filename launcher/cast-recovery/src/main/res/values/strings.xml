@@ -1,0 +1,5 @@
+<resources>
+    <string name="app_name">Casting recovery</string>
+    <string name="recovering">Restoring casting…</string>
+    <string name="reconnecting">Reconnecting Wi-Fi. Please wait.</string>
+</resources>

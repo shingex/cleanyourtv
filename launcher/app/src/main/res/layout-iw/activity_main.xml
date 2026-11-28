@@ -217,6 +217,7 @@
 
                 <TextView
                     android:id="@+id/btnWifi"
+                    android:visibility="gone"
                     style="@style/TopButtonIcon"
                     android:contentDescription="@string/wifi"
                     android:drawableStart="@drawable/ic_wifi"
